@@ -188,6 +188,7 @@ def login_form(xml):
     except ET.ParseError:
         return None
     fields, submit, labels = [], [], set()
+    selected_login = False
     for node in root.iter("node"):
         kind = node.get("class", "").split(".")[-1]
         if node.get("package") != PKG:
@@ -200,8 +201,13 @@ def login_form(xml):
         label = (node.get("text") or node.get("content-desc") or "").strip()
         labels.add(label)
         if kind == "Button":
-            if label == "Sign in to your account":
+            if label == "Sign In" and not fields and node.get("selected") == "true":
+                selected_login = True
+            if (label == "Sign in to your account" or
+                    (label == "Sign In" and selected_login and len(fields) == 2 and node.get("selected") != "true")):
                 submit.append(node)
+            elif label == "Sign Up" and node.get("selected") == "true":
+                return None
             elif label not in {"Sign In", "Sign Up", "Show password", "Forgot password?"}:
                 return None
     if (len(submit) != 1 or [n.get("password") for n in fields] != ["false", "true"]
@@ -285,8 +291,19 @@ async def sign_in(load, keyboard, notify):
     clean = 0
     for _ in range(5):
         await a.sleep(.55)
-        tree = ET.fromstring(await form_xml())
-        await verify_focus()
+        xml = await form_xml()
+        tree = ET.fromstring(xml)
+        try:
+            await verify_focus()
+        except FocusLost as exc:
+            if str(exc) != "permission_prompt" or permission_kind(xml) != "microphone":
+                raise
+            if any(n.get("password") == "true" for n in tree.iter("node")):
+                raise
+            clean += 1
+            if clean == 2:
+                return
+            continue
         nodes = [n for n in tree.iter("node") if n.get("package") == PKG]
         if (not nodes or any(n.get("password") == "true" or
                 n.get("class", "").endswith("EditText") or

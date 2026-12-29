@@ -69,3 +69,57 @@ class Inspection(unittest.IsolatedAsyncioTestCase):
             viewer.ws.send_json.assert_not_called()
             await client.post("/end", headers=headers)
             self.assertTrue(viewer.end.is_set())
+
+    def page(self, title, *buttons):
+        return APP.format(NODE.format(f'class="android.view.View" content-desc="{title}"') +
+                          ''.join(NODE.format(f'class="android.widget.Button" enabled="true" '
+                                              f'clickable="true" bounds="[10,20][30,40]" '
+                                              f'content-desc="{name}"') for name in buttons))
+
+    def test_onboarding(self):
+        for title, buttons, step in [
+                ("Update available", ["Later", "Open download page"], "defer_update"),
+                ("QSO One", ["Get Started"], "get_started"),
+                ("Let’s set up your microphone", ["Try again", "Continue without a microphone"],
+                 "skip_mic_test"),
+                ("EchoLink", ["I'll register later", "Choose a different network"], "defer_registration"),
+                ("Hardware PTT button users", ["Continue"], "continue_ptt_tip"),
+                ("Keep screen on", ["Connect", "Next", "Skip"], "skip_tour")]:
+            self.assertEqual(discovery.snapshot(self.page(title, *buttons))["actions"], [step])
+            self.assertFalse(discovery.snapshot(self.page("Other", *buttons))["actions"])
+
+    def test_combined_labels(self):
+        xml = self.page(discovery.PICKER, "DMR&#10;Digital voice talkgroups", "EchoLink, private",
+                        "AllStarLink Repeaters and nodes", "IAX Direct&#10;private", "M17")
+        data = discovery.snapshot(xml)
+        self.assertEqual(data["visible_networks"], ["allstarlink", "dmr", "echolink", "iax direct", "m17"])
+        self.assertNotIn("private", str(data))
+        self.assertIn("select:dmr", data["actions"])
+        self.assertFalse(discovery.snapshot(self.page(discovery.PICKER, "DMR", "DMR"))["actions"])
+        self.assertFalse(discovery.snapshot(self.page("Other", "DMR private"))["visible_networks"])
+
+    async def test_no_replay(self):
+        attempted = set()
+        xml = self.page("Keep screen on", "Skip", "Next", "Connect")
+        with patch("android.verify_focus"), patch("android.form_xml", return_value=xml), \
+                patch("android.shell") as shell:
+            self.assertIsNone(await discovery.advance("select:dmr", attempted))
+            self.assertTrue(await discovery.advance("skip_tour", attempted))
+            self.assertIsNone(await discovery.advance("skip_tour", attempted))
+            shell.assert_awaited_once_with("input tap 20 30", 3)
+
+    def test_login_tab_is_not_submit(self):
+        xml = APP.format(''.join(NODE.format(f'class="android.widget.{kind}" {attrs}')
+                         for kind, attrs in [
+                             ("Button", 'content-desc="Sign In" selected="true"'),
+                             ("Button", 'content-desc="Sign Up" selected="false"'),
+                             ("View", 'content-desc="Email"'),
+                             ("EditText", 'password="false"'),
+                             ("View", 'content-desc="Password"'),
+                             ("EditText", 'password="true"'),
+                             ("Button", 'content-desc="Show password"'),
+                             ("Button", 'content-desc="Forgot password?"'),
+                             ("Button", 'content-desc="Sign In" bounds="[56,1115][664,1199]"')]))
+        self.assertEqual(discovery.snapshot(xml)["screen"], "login")
+        self.assertEqual(android.login_form(xml)[2].get("bounds"), "[56,1115][664,1199]")
+        self.assertIsNone(android.login_form(xml.replace('selected="false"', 'selected="true"')))

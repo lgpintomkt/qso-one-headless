@@ -14,7 +14,7 @@ import transport
 import radio
 
 SOCKET = "/run/qso-one-headless/guest.sock"
-VERSION = "0.4.0"
+VERSION = "0.4.1"
 BOOT_SECONDS = int(os.getenv("HEADLESS_BOOT_SECONDS", "360"))
 if not 60 <= BOOT_SECONDS <= 900:
     raise ValueError("HEADLESS_BOOT_SECONDS must be between 60 and 900")
@@ -36,6 +36,7 @@ class Lease:
         self.listeners = set()
         self.channels = {}
         self.guard = asyncio.Lock()
+        self.attempted_steps = set()
         self.touch = transport.GuestTouch()
         self.display = options.get("display", "png")
         self.voice = None
@@ -199,10 +200,18 @@ class Station:
     async def radio_request(self, request):
         lease = self.lookup(request)
         change = request.method == "POST"
-        if change and not self.dmr:
+        onboarding = request.path.endswith("/onboarding")
+        if change and not onboarding and not self.dmr:
             raise web.HTTPForbidden(text="DMR actions disabled")
         destination = None
-        if change and request.path.endswith("/connect"):
+        if onboarding:
+            try:
+                data = await request.json()
+            except ValueError:
+                raise web.HTTPBadRequest()
+            if not isinstance(data, dict) or set(data) != {"action"} or not isinstance(data["action"], str):
+                raise web.HTTPBadRequest()
+        elif change and request.path.endswith("/connect"):
             try:
                 data = await request.json()
             except ValueError:
@@ -223,6 +232,11 @@ class Station:
         try:
             async with lease.guard, asyncio.timeout(45 if change else 15):
                 try:
+                    if onboarding:
+                        result = await discovery.advance(data["action"], lease.attempted_steps)
+                        if not result:
+                            return web.json_response({"error": "step_unavailable"}, status=409)
+                        return web.json_response(result, status=202)
                     if request.path.endswith("/screen"):
                         return web.json_response(await discovery.inspect_screen())
                     screen = await radio.change(destination) if change else await radio.observe()
@@ -321,7 +335,7 @@ def build(token, socket=SOCKET, ttl=60, *, worker=None, serve_worker=False, dmr=
     app.router.add_delete(path, station.delete)
     app.router.add_get(path + "/state", station.radio_request, allow_head=False)
     app.router.add_get(path + "/screen", station.radio_request, allow_head=False)
-    for action in ("connect", "disconnect"):
+    for action in ("connect", "disconnect", "onboarding"):
         app.router.add_post(path + "/" + action, station.radio_request)
     app.router.add_post(path + "/heartbeat", station.heartbeat)
     app.router.add_get(path + "/{kind:events|control|media|audio}", station.channel)

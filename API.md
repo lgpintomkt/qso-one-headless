@@ -240,3 +240,27 @@ console uses the lease and PNG control channel, with no microphone or audio.
 Control dpad now accepts BACK. Browser refresh keeps the guest. End session or
 20 minutes without input or inspection releases the lease. Inspect manually
 after each transition. Review fixtures before sharing. PNGs contain raw pixels.
+
+### Guided onboarding (0.4.1)
+
+GET `/screen` now returns an `actions` list. A client can request one
+offered step with POST `/v1/sessions/{id}/onboarding` and a JSON body such
+as `{"action":"select:echolink"}`. The console displays these choices
+after Inspect screen. Discovery mode still leaves sign-in and permission,
+licence and diagnostics decisions to the operator. Normal sessions retain
+the creation options above. A QSO One microphone permission prompt after
+sign-in can now return control to the client.
+
+The English flow recognizes `defer_update`, `get_started`, `skip_mic_test`,
+`select:<network>` on visible initial setup cards, `defer_registration`,
+`continue_ptt_tip` and `skip_tour`. Network titles are extracted from
+combined button descriptions only under the initial picker heading.
+Skipping the microphone test leaves audio unverified. Deferring registration
+does not verify saved credentials. Selecting a network can start its own
+background login. These actions never request a station connection or PTT.
+
+Each request reads fresh controls and rechecks focus. HTTP 202 means one tap
+was attempted. Read /screen again after the transition. A missing, ambiguous
+or previously attempted step returns 409. Never automatically retry a timed-out
+tap. Each setup screen allows one attempt per lease. Use manual control if a
+step remains visible. An open directory or tour does not establish radio readiness.

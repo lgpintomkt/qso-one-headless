@@ -86,6 +86,15 @@ class Console:
                 data = await request.json()
             except ValueError:
                 raise web.HTTPBadRequest()
+            if request.path == "/onboarding":
+                try:
+                    async with self.session.http.post(self.session.url + "/onboarding", json=data,
+                                                      timeout=20, raise_for_status=False) as response:
+                        if response.status == 202:
+                            return web.Response(text="Step sent. Inspect again to confirm.")
+                except (ClientError, TimeoutError):
+                    pass
+                raise web.HTTPConflict(text="Step unavailable or unconfirmed. Inspect again.")
             if not valid(data):
                 raise web.HTTPBadRequest()
             if request.headers.get("X-Frame") != str(self.serial) or not self.image:
@@ -104,7 +113,7 @@ class Console:
         app = web.Application(client_max_size=4096)
         for path in ("/", "/frame", "/screen"):
             app.router.add_get(path, self.handle, allow_head=False)
-        for path in ("/input", "/end"):
+        for path in ("/input", "/end", "/onboarding"):
             app.router.add_post(path, self.handle)
         return app
 

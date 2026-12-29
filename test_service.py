@@ -79,6 +79,22 @@ class StationTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(r.headers["Cache-Control"], "no-store")
         await ws.close()
 
+    async def test_onboarding_step(self):
+        await self.create()
+        await self.wait()
+        xml = """<hierarchy><node package="com.qsoone.qso_one" class="android.view.View"
+          content-desc="Hardware PTT button users"><node package="com.qsoone.qso_one"
+          class="android.widget.Button" enabled="true" clickable="true" content-desc="Continue"
+          bounds="[56,1103][664,1194]"/></node></hierarchy>"""
+        with patch("android.verify_focus"), patch("android.form_xml", return_value=xml), \
+                patch("android.shell") as shell:
+            for action, expected in [("connect", 409), ("continue_ptt_tip", 202),
+                                     ("continue_ptt_tip", 409)]:
+                response = await self.client.post(self.path + "/onboarding", headers=AUTH,
+                                                  json={"action": action})
+                self.assertEqual(response.status, expected)
+            shell.assert_awaited_once_with("input tap 360 1148", 3)
+
     async def test_access(self):
         self.assertEqual((await self.client.get("/v1/health")).status, 401)
         self.assertEqual((await self.client.get("/v1/health", headers={

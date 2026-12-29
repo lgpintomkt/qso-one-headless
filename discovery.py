@@ -1,4 +1,4 @@
-"""Read-only, allowlisted snapshots of the foreground accessibility hierarchy."""
+"""Allowlisted foreground snapshots and explicit onboarding actions."""
 import re
 import xml.etree.ElementTree as ET
 
@@ -41,6 +41,14 @@ def snapshot(xml, prompt=False):
     networks = set()
     selected = set()
 
+    def normalize(value):
+        return " ".join(value.casefold().replace("’", "'").split())
+
+    initial = not prompt and any(
+        n.get("package") == android.PKG and n.get("visible-to-user") != "false"
+        and n.get("class", "").endswith(".View")
+        and normalize(n.get("content-desc", "")) == PICKER for n in tree.iter("node"))
+
     def visit(source, parent):
         for node in source.findall("node"):
             if node.get("package") not in packages or node.get("visible-to-user") == "false":
@@ -55,7 +63,13 @@ def snapshot(xml, prompt=False):
                 attrs["bounds"] = node.get("bounds")
             private = kind == "EditText" or any(attrs.get(k) == "true" for k in ("editable", "password"))
             for key in ("text", "content-desc", "hint"):
-                value = " ".join(node.get(key, "").casefold().split())
+                value = normalize(node.get(key, ""))
+                # Flutter combines the card heading and explanatory text.
+                if initial and kind == "Button" and key == "content-desc" and not private:
+                    for name in NETWORKS.values():
+                        if value.startswith((name + " ", name + ", ", name + ": ")):
+                            value = name
+                            break
                 if value:
                     attrs[key] = value if not private and value in LABELS else "[redacted]"
                     if not prompt and attrs[key] in NETWORKS:
@@ -70,12 +84,15 @@ def snapshot(xml, prompt=False):
     if not controls:
         raise android.Problem("No visible nodes")
     screen = "permission_prompt" if prompt else "unknown"
-    if len(networks) >= 3:
+    actions = {}
+    if not prompt:
+        screen, actions = classify(controls)
+    if screen == "unknown" and len(networks) >= 3:
         screen = "network_picker"
     return dict(application="permission_controller" if prompt else "qso_one",
                 screen=screen, permission=android.permission_kind(xml) if prompt else None,
                 network=next(iter(selected)) if len(selected) == 1 else None,
-                visible_networks=sorted(networks), controls=controls,
+                visible_networks=sorted(networks), controls=controls, actions=sorted(actions),
                 xml=ET.tostring(result, encoding="unicode"))
 
 
@@ -95,3 +112,76 @@ async def inspect_screen():
     if await foreground() != before:
         raise android.FocusLost("focus_changed")
     return snapshot(xml, before == "permission")
+
+PICKER = "which network would you like to start with?"
+LABELS.update({PICKER, "update available", "later", "open download page", "get started",
+               "qso one", "are you a licensed amateur radio operator?", "yes, i'm licensed",
+               "no, not yet", "diagnostics", "include my callsign and account", "privacy policy",
+               "sign up", "sign in to your account", "forgot password?", "show password",
+               "let's set up your microphone", "try again", "continue without a microphone",
+               "i'll register later", "choose a different network", "i'm registered",
+               "hardware ptt button users", "keep screen on", "skip", "pular", "ignorar"})
+
+
+def classify(controls):
+    """Return a screen name and unique, contextual controls for optional steps."""
+    def label(n):
+        return n.get("content-desc") or n.get("text")
+
+    titles = {label(n) for n in controls if n["class"] in ("TextView", "View")}
+    buttons = [n for n in controls if n["class"] == "Button"]
+    labels = {label(n) for n in buttons}
+    actions = {}
+
+    def add(key, name):
+        matches = [n for n in buttons if label(n) == name]
+        if len(matches) == 1 and matches[0].get("enabled") == matches[0].get("clickable") == "true":
+            actions[key] = matches[0]
+
+    if "keep screen on" in titles and {"skip", "next"} <= labels:
+        add("skip_tour", "skip")
+        return "screen_tour", actions
+    if any(n.get("password") == "true" for n in controls):
+        return ("login" if "sign in" in labels and "sign up" in labels else "unknown"), {}
+    if any(n["class"] == "EditText" or n.get("editable") == "true" for n in controls):
+        return ("network_directory" if labels.intersection({"connect", "conectar"}) and titles.intersection(NETWORKS) else "unknown"), {}
+    if "update available" in titles and labels == {"later", "open download page"}:
+        add("defer_update", "later")
+        return "update", actions
+    if "qso one" in titles and labels == {"get started"}:
+        add("get_started", "get started")
+        return "welcome", actions
+    if "are you a licensed amateur radio operator?" in titles:
+        return "licence", {}
+    if "diagnostics" in titles and "include my callsign and account" in titles:
+        return "diagnostics", {}
+    if "let's set up your microphone" in titles:
+        if labels == {"try again", "continue without a microphone"}:
+            add("skip_mic_test", "continue without a microphone")
+        return "microphone_setup", actions
+    if PICKER in titles:
+        for name in labels.intersection(NETWORKS):
+            if name == NETWORKS[name]:
+                add("select:" + name, name)
+        return "initial_network_picker", actions
+    if len(titles.intersection(NETWORKS)) == 1 and "choose a different network" in labels:
+        add("defer_registration", "i'll register later")
+        return "network_registration", actions
+    if "hardware ptt button users" in titles and labels == {"continue"}:
+        add("continue_ptt_tip", "continue")
+        return "hardware_ptt_tip", actions
+    return "unknown", {}
+
+
+async def advance(action, attempted):
+    """Re-read before acting. A failed or delayed transition must never replay a tap."""
+    result = await inspect_screen()
+    screen, actions = classify(result["controls"])
+    if (result["application"] != "qso_one" or action not in actions
+            or screen in attempted or result["screen"] != screen):
+        return None
+    x, y = android.target(actions[action])
+    await android.verify_focus()
+    attempted.add(screen)
+    await android.shell(f"input tap {x} {y}", 3)
+    return {"attempted": action, "previous_screen": screen}

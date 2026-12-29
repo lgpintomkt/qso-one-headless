@@ -21,7 +21,7 @@ pre{height:39vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;backgr
 <p>Tap or drag on the live screen. Actions are real. Avoid PTT and connection buttons. Text supports printable ASCII.</p>
 <div><button id="inspect">Inspect screen</button><button id="png" disabled>Save private PNG</button></div>
 <p id="status" role="status">Connecting…</p>
-<h2>Last inspection</h2>
+<div id="steps"></div><h2>Last inspection</h2>
 <div><button id="json" disabled>Save JSON</button><button id="xml" disabled>Save XML</button></div>
 <pre id="report">Inspect the current screen to see its controls. Inspect again after each change.</pre>
 <p>Review redacted exports before sharing. Screenshots are unredacted. Session expires after 20 minutes without input or inspection.</p>
@@ -80,11 +80,23 @@ $('send').onclick=()=>{
 };
 $('inspect').onclick=async()=>{
  if(busy||ended)return;
+ $('steps').replaceChildren();
  busy=true;say('Reading Android controls…');fixture=null;
  $('report').textContent='';$('json').disabled=$('xml').disabled=true;
  try{
   fixture=await (await api('screen')).json();
   const {xml,controls,...info}=fixture;
+  for(const action of fixture.actions){
+   const button=document.createElement('button');
+   button.textContent=action.replaceAll('_',' ').replace(':', ' ');
+   button.onclick=async()=>{
+    if(busy||ended)return;
+    $('steps').replaceChildren();busy=true;say('Checking current controls…');
+    try{say(await (await api('onboarding',{action})).text())}
+    catch(e){say(e.message)}finally{busy=false}
+   };
+   $('steps').append(button);
+  }
   $('report').textContent=JSON.stringify(info,null,2)+'\n'+controls.map(n=>JSON.stringify(n)).join('\n');
   $('json').disabled=$('xml').disabled=false;say('Captured '+controls.length+' controls.');
  }catch(e){say(e.message)}finally{busy=false}
