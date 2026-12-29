@@ -335,11 +335,10 @@ disconnect. Ordinary pointer input still requires a current frame.
 The English BrandMeister group panel takes precedence over My TGs behind
 it. Both TG labels must agree with the Stop listening row. TX and RX meter
 labels are not evidence of transmission. A unique enabled Disconnect control
-and a listening status are required for a tap. GET /screen reports
+and a verified active group are required for a tap. GET /screen reports
 hangup_available for this UI match. Permissions are checked when posting.
 
-Two matching observations precede one tap. Two returns to My TGs showing
-the previous group as connectable confirm the call ended. Provider On can
+Two matching observations precede one tap. Two consecutive returns to My TGs with the call panel gone confirm the call ended. Provider On can
 persist. The response describes UI confirmation only. A later directory
 read alone cannot prove that a call ended. On 409 or 504 inspect again
 before taking any further action. Never automatically retry a hangup.
@@ -363,3 +362,11 @@ An empty UIAutomator result during radio observation gets one fresh read
 within the existing deadline, including foreground checks. This never repeats
 an input command. On a group mismatch inspect the current call and explicitly
 request its ID only if that is the intended destination to disconnect.
+
+### My TGs after hangup (0.4.9)
+
+After one verified group hangup, two consecutive My TGs reads with
+BrandMeister On, no active group and no call controls confirm the UI
+transition. The old row may be offscreen. Its recent activity count and
+highlight do not imply an active call. Reading the directory outside this
+transition still reports unknown connection state. No extra tap is sent.

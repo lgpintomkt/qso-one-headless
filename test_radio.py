@@ -231,3 +231,32 @@ class CallPanelTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(radio.Rejected):
             await radio.change(None, expected_group=268401)
         self.shell.assert_not_awaited()
+
+    async def test_local_hangup_with_recent_activity(self):
+        active = self.xml.replace("TG 268401", "TG 9").replace(
+            "Stop listening to", "Stop listening to Local").replace(
+            'content-desc="268401"', 'content-desc="Local&#10;9&#10;active recently"')
+        recent = self.directory.replace("Local&#10;9&#10;active recently",
+                                        "Local&#10;9&#10;2 recent&#10;active recently")
+        self.assertIn(9, radio.inspect(recent).visible)
+        self.assertNotIn(2, radio.inspect(recent).visible)
+        self.dump.side_effect = [active, "", active, recent, recent]
+        result = await radio.change(None, expected_group=9)
+        self.assertEqual((result.connection, result.provider_status), ("disconnected", "on"))
+        self.shell.assert_awaited_once()
+
+    async def test_hangup_row_offscreen(self):
+        hidden = self.directory.replace("268401", "unavailable")
+        self.assertNotIn(268401, radio.inspect(hidden).visible)
+        self.assertEqual(radio.inspect(hidden).connection, "unknown")
+        self.dump.side_effect = [self.xml, self.xml, hidden, hidden]
+        self.assertEqual((await radio.change(None)).connection, "disconnected")
+        self.shell.assert_awaited_once()
+
+    async def test_incomplete_panel_cannot_confirm(self):
+        partial = self.xml.replace("Stop listening to", "Connect to").replace("Disconnect", "Unknown")
+        self.dump.side_effect = [self.xml, self.xml, self.directory, partial, self.directory,
+                                 self.xml, self.directory]
+        with self.assertRaises(radio.Unconfirmed):
+            await radio.change(None)
+        self.shell.assert_awaited_once()

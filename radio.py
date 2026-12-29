@@ -59,6 +59,11 @@ def call_panel(tree):
     ends = [n for n in nodes if button(n) and desc(n) == "disconnect"]
     stops = [n for n in nodes if button(n) and desc(n).startswith("stop listening to")]
     if not stops and not (ends and any(desc(n) == "ptt" for n in nodes)):
+        # A partial or minimized panel cannot confirm a return to My TGs.
+        if any(desc(n) == "add talkgroup" for n in nodes) and (
+                ends or any(desc(n) in {"ptt", "push to talk tx push to talk"}
+                            or desc(n).startswith(("transmitting", "disconnecting")) for n in nodes)):
+            return Screen("obscured")
         return None
     blocked = Screen("obscured")
     if len(ends) != 1 or len(stops) != 1:
@@ -180,6 +185,8 @@ def directory(tree):
         lines = [line.strip() for line in lines]
         if lines and lines[-1] == "active recently":
             lines.pop()
+        if lines and re.fullmatch(r"[0-9]+ recent", lines[-1]):
+            lines.pop()
         if len(lines) == 2 and desc(row) == "connect to " + lines[0] and not lines[0].isdigit():
             lines.pop(0)
         if len(lines) == 1 and re.fullmatch(r"[1-9][0-9]{0,7}", lines[0]):
@@ -264,6 +271,12 @@ def inspect(xml):
     return Screen()
 
 
+def returned_to_directory(screen):
+    """Only meaningful as a transition after a verified group hangup."""
+    return (screen.name == "dmr_directory" and screen.provider_status == "on"
+            and screen.talkgroup is None and not screen.targets)
+
+
 async def observe():
     for attempt in range(2):
         await android.verify_focus()
@@ -306,8 +319,7 @@ async def change(destination, *, expected_group=None):
             screen = await observe()
             # Provider On can persist after the foreground group call ends.
             back = (destination is None and second.provider_status == "on"
-                    and screen.name == "dmr_directory" and screen.provider_status == "on"
-                    and second.talkgroup in screen.visible)
+                    and returned_to_directory(screen))
             returned = returned + 1 if back else 0
             if returned == 2:
                 screen.connection = "disconnected"
