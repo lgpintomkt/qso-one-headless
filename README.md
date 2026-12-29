@@ -2,13 +2,17 @@
 
 QSO One Headless is a self-hosted project for running a QSO One digital voice station on Linux and controlling it through an API.
 
-**Status** - Early development. No runnable release is available yet.
+**Status** — Experimental. The first implementation provides an exclusive,
+disposable Android session, onboarding and optional sign-in automation,
+PNG display, input controls and direct WebRTC signaling. It requires a
+separately prepared Cuttlefish image. Live Android and audio validation
+is still pending.
 
-## How it will work
+## How it works
 
-Headless will run the QSO One Android app in a virtual device using Cuttlefish. It will automate the app’s interface so a client can select a talkgroup, listen and use push-to-talk (PTT) without displaying the Android screen.
+Headless runs the QSO One Android app in a virtual device using Cuttlefish. It automates startup and exposes the station through a private API. Selecting talkgroups and using push-to-talk (PTT) still require the app interface. Screenless radio commands are planned.
 
-Clients that need the full interface will also be able to stream the screen and send touch and keyboard input.
+Clients can request screen frames and send touch and keyboard input.
 
 ## HAMNET Relay integration
 
@@ -17,3 +21,45 @@ Clients that need the full interface will also be able to stream the screen and 
 Other clients, including custom radio terminals, will be able to use the Headless API directly.
 
 QSO One is proprietary and distributed separately.
+
+## Run a station
+
+Use a dedicated Linux host with Python 3.11+, Docker Compose v2, KVM
+and TUN. Supply a trusted, clean local Docker image with QSO One installed
+and signed out. See [station requirements and API](API.md) before starting.
+
+```bash
+export HEADLESS_TOKEN="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+export ANDROID_IMAGE=station-clean:v1
+export CVD_ID=cvd_1-1-1
+sudo --preserve-env=HEADLESS_TOKEN,ANDROID_IMAGE,CVD_ID bash start.sh
+```
+
+Keep the manager running. From a second shell with the same token,
+run the following to boot one guest, request a frame and release it.
+
+```bash
+python3 -m venv .venv
+. .venv/bin/activate
+pip install -r requirements.txt
+python client.py
+```
+
+For shutdown, stop the foreground manager with Ctrl+C and run the
+following in the original shell.
+
+```bash
+sudo python3 guest_manager.py --cleanup
+sudo --preserve-env=HEADLESS_TOKEN docker compose down
+```
+
+## Development
+
+With the Python dependencies installed, run `python -m unittest -v`.
+Tests use simulated peers and require no Android image or radio account.
+See [client.py](client.py) for the async client and
+[relay_adapter.py](relay_adapter.py) for the local Relay integration.
+
+## License
+
+[AGPL-3.0-only](LICENSE). See [NOTICE](NOTICE) for HAMNET Relay attribution.

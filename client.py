@@ -1,0 +1,75 @@
+"""Small async client for a trusted gateway. Keep the token off the browser."""
+import asyncio
+import os
+from contextlib import asynccontextmanager
+
+from aiohttp import ClientSession, ClientTimeout
+
+
+class Session:
+    def __init__(self, http, url):
+        self.http = http
+        self.url = url
+
+    async def status(self):
+        async with self.http.get(self.url) as response:
+            return await response.json()
+
+    async def ready(self):
+        async with asyncio.timeout(420):
+            while True:
+                result = await self.status()
+                if result["state"] == "ready":
+                    return result
+                if result["state"] != "starting":
+                    raise RuntimeError("Station startup failed")
+                await asyncio.sleep(1)
+
+    async def renew(self, interval):
+        while True:
+            await asyncio.sleep(interval)
+            async with self.http.post(self.url + "/heartbeat"):
+                pass
+
+    def channel(self, name):
+        if name not in ("control", "media", "events"):
+            raise ValueError("Unknown channel")
+        return self.http.ws_connect(self.url + "/" + name, heartbeat=10,
+                                    max_msg_size=8 * 1024 * 1024)
+
+
+@asynccontextmanager
+async def station(base, token, **options):
+    """Allocate after gateway approval. Exiting the context releases the lease."""
+    async with ClientSession(headers={"Authorization": "Bearer " + token},
+                             raise_for_status=True, timeout=ClientTimeout(total=15)) as http:
+        url = base.rstrip("/") + "/v1/sessions"
+        async with http.post(url, json=options, allow_redirects=False) as response:
+            info = await response.json()
+        session = Session(http, url + "/" + info["id"])
+        try:
+            async with asyncio.TaskGroup() as group:
+                heartbeat = group.create_task(session.renew(info["lease_seconds"] / 3))
+                try:
+                    yield session
+                finally:
+                    heartbeat.cancel()
+        finally:
+            async with http.delete(session.url, raise_for_status=False) as response:
+                if response.status != 404:
+                    response.raise_for_status()
+
+
+async def probe():
+    async with station(os.getenv("HEADLESS_URL", "http://127.0.0.1:8787"),
+                       os.environ["HEADLESS_TOKEN"]) as session:
+        await session.ready()
+        async with session.channel("control") as ws:
+            await ws.receive_json(timeout=10)
+            await ws.send_json({"type": "frame"})
+            frame = await ws.receive_bytes(timeout=20)
+            print(f"Received {len(frame)} display bytes. Releasing station.")
+
+
+if __name__ == "__main__":
+    asyncio.run(probe())

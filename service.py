@@ -1,0 +1,232 @@
+"""One private station, one expiring lease. Run a single aiohttp worker."""
+import asyncio
+import logging
+import os
+import secrets
+from pathlib import Path
+
+from aiohttp import web
+
+import android
+import transport
+
+SOCKET = "/run/qso-one-headless/guest.sock"
+VERSION = "0.1.0"
+
+
+class Lease:
+    def __init__(self, station, options):
+        self.station = station
+        self.options = options
+        self.id = secrets.token_urlsafe(24)
+        self.state = "starting"
+        self.stage = "Starting Android"
+        self.stop = asyncio.Event()
+        self.listeners = set()
+        self.channels = {}
+        self.renew()
+        self.task = asyncio.create_task(self.run())
+
+    def renew(self):
+        self.deadline = asyncio.get_running_loop().time() + self.station.ttl
+
+    def snapshot(self):
+        return dict(id=self.id, state=self.state, stage=self.stage,
+                    lease_seconds=self.station.ttl)
+
+    async def notify(self, stage):
+        self.stage = stage
+        for queue in self.listeners:
+            if queue.full():
+                queue.get_nowait()
+            queue.put_nowait(self.snapshot())
+
+    async def watchdog(self):
+        while not self.stop.is_set():
+            remaining = self.deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                return
+            try:
+                await asyncio.wait_for(self.stop.wait(), remaining)
+            except TimeoutError:
+                continue
+
+    async def prepare(self):
+        async with asyncio.timeout(75):
+            await android.prepare(self.notify, licensed=self.options.get("licensed", False),
+                                  private=self.options.get("private"))
+        login = self.options.pop("login", None)
+        if login:
+            async with asyncio.timeout(60):
+                await android.sign_in(lambda: login, transport.display_keyboard, self.notify)
+            del login
+        self.state = "ready"
+        await self.notify("Controls available")
+        await self.stop.wait()
+
+    async def guest(self):
+        reader, writer = await asyncio.open_unix_connection(self.station.socket)
+        try:
+            if await asyncio.wait_for(reader.readline(), 270) != b"READY\n":
+                raise android.Problem("Boot failed")
+
+            async def monitor():
+                await reader.read(1)
+                raise android.Problem("Manager disconnected")
+
+            await transport.race(self.prepare(), monitor())
+        finally:
+            # Close the guest even if a WebSocket is stalled.
+            writer.close()
+
+    async def run(self):
+        try:
+            await transport.race(self.guest(), self.watchdog())
+        except Exception as exc:
+            logging.warning("Station failed (%s)", type(exc).__name__)
+            self.state = "failed"
+        finally:
+            self.options.clear()
+            if self.state != "failed":
+                self.state = "closed"
+            await self.notify("Session ended")
+            tasks = list(self.channels.values())
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            self.station.last = self.snapshot()
+            self.station.current = None
+
+
+class Station:
+    def __init__(self, socket, ttl):
+        self.socket = socket
+        self.ttl = ttl
+        self.current = self.last = None
+
+    async def shutdown(self, app):
+        if self.current:
+            self.current.stop.set()
+            await self.current.task
+
+    async def status(self, request):
+        return web.json_response(dict(
+            version=VERSION, busy=self.current is not None,
+            manager_socket=Path(self.socket).is_socket(),
+            modes=["ephemeral"], channels=["control", "media", "events"],
+            automation=["onboarding", "login_form"], max_sessions=1))
+
+    async def create(self, request):
+        try:
+            data = await request.json() if request.can_read_body else {}
+        except (ValueError, web.HTTPBadRequest):
+            raise web.HTTPBadRequest(text="Invalid JSON")
+        if (not isinstance(data, dict) or set(data) - {"mode", "licensed", "private", "login"}
+                or data.get("mode", "ephemeral") != "ephemeral"
+                or any(type(data[k]) is not bool for k in ("licensed", "private") if k in data)):
+            raise web.HTTPBadRequest(text="Invalid session options")
+        if "login" in data:
+            login = data["login"]
+            if (not data.get("licensed") or not isinstance(login, list) or len(login) != 2
+                    or not all(isinstance(s, str) and s.isascii() and s.isprintable()
+                               and 0 < len(s) <= 128 for s in login)):
+                raise web.HTTPBadRequest(text="Invalid login options")
+        if self.current:
+            raise web.HTTPConflict(text="Station busy")
+        self.current = Lease(self, data)
+        return web.json_response(self.current.snapshot(), status=202,
+                                 headers={"Location": "/v1/sessions/" + self.current.id})
+
+    def lookup(self, request):
+        lease = self.current
+        if not lease or lease.id != request.match_info["sid"]:
+            raise web.HTTPNotFound()
+        return lease
+
+    async def get(self, request):
+        if self.last and self.last["id"] == request.match_info["sid"]:
+            return web.json_response(self.last)
+        return web.json_response(self.lookup(request).snapshot())
+
+    async def heartbeat(self, request):
+        lease = self.lookup(request)
+        if lease.stop.is_set() or asyncio.get_running_loop().time() >= lease.deadline:
+            raise web.HTTPGone()
+        lease.renew()
+        return web.json_response(lease.snapshot())
+
+    async def delete(self, request):
+        lease = self.lookup(request)
+        lease.stop.set()
+        await asyncio.shield(lease.task)
+        return web.Response(status=204)
+
+    async def channel(self, request):
+        lease = self.lookup(request)
+        kind = request.match_info["kind"]
+        if kind in lease.channels or (kind != "events" and lease.state != "ready"):
+            raise web.HTTPConflict()
+        if lease.stop.is_set() or lease.state in ("failed", "closed"):
+            raise web.HTTPGone()
+        ws = web.WebSocketResponse(heartbeat=10, timeout=2, max_msg_size=131072)
+        if not ws.can_prepare(request).ok:
+            raise web.HTTPBadRequest()
+        lease.channels[kind] = asyncio.current_task()
+        try:
+            await ws.prepare(request)
+            if kind == "events":
+                queue = asyncio.Queue(16)
+                lease.listeners.add(queue)
+
+                async def publish():
+                    await ws.send_json(lease.snapshot())
+                    while True:
+                        await ws.send_json(await queue.get())
+
+                try:
+                    await transport.race(publish(), ws.receive())
+                finally:
+                    lease.listeners.remove(queue)
+            else:
+                await {"control": transport.control, "media": transport.media}[kind](ws)
+        except Exception as exc:
+            logging.warning("Channel failed (%s)", type(exc).__name__)
+        finally:
+            if kind != "events":
+                lease.stop.set()
+            lease.channels.pop(kind)
+            await ws.close()
+        return ws
+
+
+def build(token, socket=SOCKET, ttl=60):
+    if not token.isascii() or not token.isprintable() or len(token.strip()) < 32:
+        raise ValueError("Set HEADLESS_TOKEN to a random secret of at least 32 characters")
+
+    @web.middleware
+    async def authorize(request, handler):
+        if "Origin" in request.headers or not secrets.compare_digest(
+                request.headers.get("Authorization", "").encode(), ("Bearer " + token).encode()):
+            raise web.HTTPUnauthorized()
+        response = await handler(request)
+        if not response.prepared:
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
+    app = web.Application(middlewares=[authorize], client_max_size=4096)
+    station = Station(socket, ttl)
+    app.on_shutdown.append(station.shutdown)
+    for route in ("health", "station", "capabilities"):
+        app.router.add_get("/v1/" + route, station.status)
+    path = "/v1/sessions/{sid}"
+    app.router.add_post("/v1/sessions", station.create)
+    app.router.add_get(path, station.get)
+    app.router.add_delete(path, station.delete)
+    app.router.add_post(path + "/heartbeat", station.heartbeat)
+    app.router.add_get(path + "/{kind:events|control|media}", station.channel)
+    return app
+
+
+if __name__ == "__main__":
+    web.run_app(build(os.environ["HEADLESS_TOKEN"]), access_log=None,
+                host=os.getenv("HEADLESS_BIND", "127.0.0.1"), port=8787)

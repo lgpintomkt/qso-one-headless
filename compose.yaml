@@ -1,0 +1,21 @@
+name: qso-one-headless
+services:
+  backend:
+    build: .
+    environment:
+      HEADLESS_TOKEN: "${HEADLESS_TOKEN:?Set HEADLESS_TOKEN}"
+      HEADLESS_BIND: "0.0.0.0"
+      CVD_ID: "${CVD_ID:-cvd_1-1-1}"
+    ports:
+      - "127.0.0.1:8787:8787"
+    init: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    read_only: true
+    volumes:
+      - /run/qso-one-headless:/run/qso-one-headless:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1',8787),2).close()"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
