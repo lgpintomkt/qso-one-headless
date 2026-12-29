@@ -35,9 +35,21 @@ class ReadTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await android.form_xml(), "fallback")
             connect.assert_awaited_once()
             self.assertTrue(stats["reader_fallback"])
+            self.assertTrue(stats["reader_enabled"])
+            self.assertEqual(stats["reader_failure_stage"], "snapshot")
+            self.assertEqual(stats["legacy_reads"], 2)
             self.assertEqual(stats["fast_reads"], 2)
             writer.close.assert_called_once()
             self.assertIsNone(fast_reader.current.get())
+
+    async def test_disabled_reported(self):
+        stats = {}
+        with patch.dict(os.environ, HEADLESS_FAST_READER="0"):
+            async with fast_reader.during_setup(True, stats):
+                self.assertIsNone(fast_reader.current.get())
+        self.assertFalse(stats["reader_enabled"])
+        self.assertFalse(stats["reader_fallback"])
+        self.assertEqual(stats["fast_reads"], 0)
 
     async def test_foreign_tree_fails_closed(self):
         r = asyncio.StreamReader()

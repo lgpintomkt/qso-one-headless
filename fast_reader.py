@@ -15,6 +15,7 @@ DEX = Path(__file__).with_name("reader") / "classes.dex"
 class Reader:
     def __init__(self, timings):
         self.timings = timings
+        self.stage = "dex"
         self.writer = None
         self.disabled = False
 
@@ -28,7 +29,9 @@ class Reader:
                    "trap 'rm -f \"$d/r.dex\"; rmdir \"$d\"' EXIT; "
                    f'head -c {len(dex)} > "$d/r.dex" && chmod 400 "$d/r.dex" && '
                    'CLASSPATH="$d/r.dex" app_process /system/bin SetupReader 2>/dev/null')
+        self.stage = "adb"
         self.reader, self.writer = await android.adb_stream(command)
+        self.stage = "handshake"
         self.writer.write(dex)
         await self.writer.drain()
         if await self.reader.readexactly(4) != b"QSO1":
@@ -41,12 +44,14 @@ class Reader:
             async with asyncio.timeout(7 if not self.writer else 3):
                 if not self.writer:
                     await self.open()
+                self.stage = "snapshot"
                 self.writer.write(b"R")
                 await self.writer.drain()
                 length = int.from_bytes(await self.reader.readexactly(4), "big")
                 if not 1 <= length <= 2**20:
                     raise ValueError()
                 text = (await self.reader.readexactly(length)).decode()
+                self.stage = "tree"
                 tree = ET.fromstring(text)
                 if tree.tag != "hierarchy" or tree.find("node") is None or any(
                         n.get("package") != android.PKG for n in tree.iter("node")):
@@ -55,6 +60,7 @@ class Reader:
                 return text
         except (OSError, EOFError, ValueError, ET.ParseError, android.Problem):
             self.timings["reader_fallback"] = True
+            self.timings["reader_failure_stage"] = self.stage
             await self.close()
             return None
 
@@ -75,7 +81,9 @@ class Reader:
 
 @asynccontextmanager
 async def during_setup(enabled, timings):
-    if not enabled or os.getenv("HEADLESS_FAST_READER") != "1":
+    timings.update(reader_enabled=bool(enabled and os.getenv("HEADLESS_FAST_READER") == "1"),
+                   fast_reads=0, legacy_reads=0, reader_fallback=False)
+    if not timings["reader_enabled"]:
         yield
         return
     reader = Reader(timings)

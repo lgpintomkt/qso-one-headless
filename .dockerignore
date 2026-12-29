@@ -17,3 +17,4 @@
 !check_station.py
 !reader/
 !fast_reader.py
+reader/.build-*

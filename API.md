@@ -704,7 +704,7 @@ a crude signal indicator and does not establish intelligibility.
 
 The optional setup reader runs only during display-off deferred onboarding
 and credential entry. Build it before building the backend with
-`docker build -f Dockerfile.reader --output type=local,dest=./reader .`
+`bash build-reader.sh`
 and set HEADLESS_FAST_READER=1 for the backend. The WSL launcher handles this
 automatically. The helper uses a private ADB pipe to return one fresh view
 tree per request. It opens no listener and cannot issue taps. Password text
@@ -712,7 +712,12 @@ is omitted. A failed read closes the pipe and falls back to UIAutomator.
 The reader is closed before the station becomes ready. Ordinary screen
 checks remain in force for calibration, connection, hangup and PTT.
 
-Check timings.fast_reads and timings.reader_fallback. If the optional build
-failed, the launcher disables the reader and announces that fallback.
+The 0.6.2 launcher checks the reader build before allocating a guest.
+It uses docker create and docker cp with a stopped container so the legacy
+builder can export the DEX without Buildx. Run the launcher in reader mode
+for the build check alone. A failed build stops the benchmark. Set
+HEADLESS_FAST_READER=0 explicitly for a baseline run. Check timings.reader_enabled,
+fast_reads and reader_fallback. On runtime failure, reader_failure_stage indicates
+the last stage reached and legacy_reads counts subsequent setup inspections.
 Measure form_s minus guest_s and ready_s minus submit_s separately.
 Compare repeat runs on the same station and with the same clip.
