@@ -165,14 +165,14 @@ class Voice:
                 self.queue.get_nowait()
             self.queue.put_nowait(data[43:])
 
-    async def audio(self, ws):
+    async def audio(self, ws, *, receive_only=False):
         self.client = ws
         if self.ready:
             await ws.send_str("ready")
 
         async def receive():
             async for msg in ws:
-                if msg.type != WSMsgType.BINARY or len(msg.data) != (320 if self.fmt == "relay" else 640):
+                if receive_only or msg.type != WSMsgType.BINARY or len(msg.data) != (320 if self.fmt == "relay" else 640):
                     return
                 if self.ready and self.worker.online():
                     await self.owner.send_bytes(msg.data if self.fmt == "relay" else encode(msg.data))

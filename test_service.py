@@ -254,6 +254,124 @@ class StationTest(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch("transport.connect_cvd", connect))
         return ws
 
+    async def prepare_ptt(self):
+        self.enterContext(patch.dict("os.environ", HEADLESS_PTT="1"))
+        worker = await self.attach_worker()
+        await self.create(display="off", audio="relay", ptt=True)
+        start = await worker.receive_json(timeout=1)
+        await worker.send_json({"session": start["start"], "ready": True})
+        async with asyncio.timeout(.5):
+            while not self.worker.current.ready:
+                await asyncio.sleep(.005)
+        self.enterContext(patch("android.verify_focus", new_callable=AsyncMock))
+        self.enterContext(patch("android.form_xml", return_value="<hierarchy><node/></hierarchy>"))
+        self.enterContext(patch("ptt.target", return_value=(360, 974)))
+        self.command = self.enterContext(patch("transport.command_ok", return_value=True))
+        return worker
+
+    async def press(self):
+        ws = await self.ws("ptt?talkgroup=268401")
+        ready = await ws.receive_json(timeout=1)
+        self.assertEqual(ready["talkgroup"], 268401)
+        await ws.send_json({"down": ready["ready"]})
+        self.assertTrue((await ws.receive_json(timeout=1))["capture"])
+        await ws.send_bytes(bytes(320))
+        self.assertTrue((await ws.receive_json(timeout=1))["pressed"])
+        return ws
+
+    async def test_ptt_disabled(self):
+        with patch.dict("os.environ", HEADLESS_PTT="0"):
+            r = await self.client.post("/v1/sessions", headers=AUTH, json={"ptt": True, "audio": "relay"})
+            self.assertEqual(r.status, 403)
+
+    async def test_ptt_press_and_up(self):
+        worker = await self.prepare_ptt()
+        ws = await self.press()
+        with self.assertRaises(WSServerHandshakeError):
+            await self.ws("ptt?talkgroup=9")
+        self.assertEqual((await self.client.get(self.path + "/state", headers=AUTH)).status, 409)
+        await ws.send_bytes(b"x" * 320)
+        self.assertEqual(await worker.receive_bytes(timeout=1), b"x" * 320)
+        await ws.send_str("up")
+        self.assertEqual(await ws.receive_json(timeout=1), {"result": "released"})
+        self.assertEqual([x.args[0] for x in self.command.await_args_list],
+                         ["input touchscreen motionevent DOWN 360 974",
+                          "input touchscreen motionevent UP 360 974"])
+        await ws.close()
+        await self.wait()
+
+    async def test_ptt_proxy(self):
+        from aiohttp import ClientSession
+        from client import Session
+        import console
+        worker = await self.prepare_ptt()
+        async with ClientSession(headers=AUTH) as http:
+            session = Session(http, str(self.client.make_url(self.path)))
+            viewer = console.Console(session, None, rx=True)
+            async with TestClient(TestServer(viewer.application())) as browser:
+                headers = {"Host": console.HOST, "Origin": "http://" + console.HOST}
+                for key in ("wrong", viewer.key):
+                    ws = await browser.ws_connect("/ptt", headers=headers)
+                    await ws.send_json({"key": key, "talkgroup": 268401})
+                    if key != viewer.key:
+                        await ws.receive(timeout=1)
+                        self.assertTrue(ws.closed)
+                        continue
+                    ready = await ws.receive_json(timeout=1)
+                    await ws.send_json({"down": ready["ready"]})
+                    await ws.receive_json(timeout=1)
+                    await ws.send_bytes(bytes(320))
+                    self.assertTrue((await ws.receive_json(timeout=1))["pressed"])
+                    await ws.send_bytes(b"a" * 320)
+                    self.assertEqual(await worker.receive_bytes(timeout=1), b"a" * 320)
+                    await ws.send_str("up")
+                    self.assertEqual(await ws.receive_json(timeout=1), {"result": "released"})
+                    await ws.close()
+        self.assertEqual(self.command.await_count, 2)
+
+    async def test_ptt_quick_release(self):
+        await self.prepare_ptt()
+        ws = await self.ws("ptt?talkgroup=9")
+        ready = await ws.receive_json(timeout=1)
+        await ws.send_json({"down": ready["ready"]})
+        await ws.send_str("up")
+        await ws.receive_json(timeout=1)
+        self.assertEqual(await ws.receive_json(timeout=1), {"result": "cancelled"})
+        self.command.assert_not_awaited()
+        await ws.close()
+
+    async def test_ptt_stale(self):
+        await self.prepare_ptt()
+        ws = await self.ws("ptt?talkgroup=9")
+        await ws.receive_json(timeout=1)
+        await ws.send_json({"down": "stale"})
+        self.assertEqual(await ws.receive_json(timeout=1), {"result": "cancelled"})
+        self.command.assert_not_awaited()
+        await ws.close()
+
+    async def test_ptt_limits(self):
+        await self.prepare_ptt()
+        for limit in ("GAP_SECONDS", "MAX_SECONDS"):
+            with patch("ptt." + limit, .08):
+                ws = await self.press()
+                self.assertEqual(await ws.receive_json(timeout=.5), {"result": "timeout"})
+                self.assertIn(" UP ", self.command.await_args.args[0])
+                await ws.close()
+
+    async def test_ptt_lost(self):
+        await self.prepare_ptt()
+        ws = await self.press()
+        await ws.close()
+        self.assertIn(" UP ", self.command.await_args.args[0])
+
+    async def test_ptt_failed_release_ends_lease(self):
+        await self.prepare_ptt()
+        self.command.side_effect = [True, False]
+        ws = await self.press()
+        await ws.send_str("up")
+        await self.wait("closed")
+        await ws.close()
+
     async def test_missing_worker(self):
         response = await self.client.post("/v1/sessions", headers=AUTH, json={"audio": "relay"})
         self.assertEqual(response.status, 503)

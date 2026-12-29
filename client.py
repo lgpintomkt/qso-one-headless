@@ -47,6 +47,13 @@ class Session:
             async with self.http.post(self.url + "/heartbeat"):
                 pass
 
+    def ptt(self, talkgroup):
+        """One press per socket. Use only after an explicit operator request."""
+        if type(talkgroup) is not int or not 1 <= talkgroup <= 16777215:
+            raise ValueError("Invalid talkgroup")
+        return self.http.ws_connect(self.url + "/ptt", params={"talkgroup": str(talkgroup)},
+                                    max_msg_size=512, compress=0)
+
     def channel(self, name):
         if name not in ("control", "media", "events", "audio"):
             raise ValueError("Unknown channel")

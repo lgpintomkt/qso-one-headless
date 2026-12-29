@@ -80,4 +80,27 @@ async function testListen(){
  }
  console.log('Relay packet framing, playback, mute and page exit checks passed');
 }
-testListen().catch(error=>{console.error(error);process.exitCode=1});
+testListen().then(testPress).catch(error=>{console.error(error);process.exitCode=1});
+
+function testPress(){
+ const vm=require('node:vm');
+ const hold=elements.hold;
+ hold.setPointerCapture=()=>{};
+ for(const event of ['onpointerup','onpointercancel','onlostpointercapture','blur','hidden']){
+  const sent=[];
+  let stopped=false;
+  Object.assign(context,{setTimeout:()=>{},fake:{ready:'nonce',ws:{readyState:1,send:v=>sent.push(v)},
+   stream:{getTracks:()=>[{stop(){stopped=true}}]}}});
+  vm.runInNewContext('tx=fake',context);
+  hold.onpointerdown({isPrimary:true,button:0,pointerId:8,preventDefault(){}});
+  hold.onpointerup({pointerId:7});
+  assert.deepEqual(sent,['{"down":"nonce"}']);
+  if(event==='blur')context.window.onblur();
+  else if(event==='hidden'){context.document.hidden=true;context.document.onvisibilitychange()}
+  else hold[event]({pointerId:8});
+  hold.onlostpointercapture({pointerId:8});
+  assert.deepEqual(sent,['{"down":"nonce"}','up']);
+  assert(stopped&&hold.disabled);
+ }
+ console.log('PTT pointer, blur and visibility release checks passed');
+}

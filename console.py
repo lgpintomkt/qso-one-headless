@@ -38,6 +38,7 @@ class Console:
         self.image = None
         self.serial = 0
         self.rx = rx
+        self.ptt = rx and os.getenv("HEADLESS_PTT") == "1"
         self.listeners = set()
 
     async def audio(self):
@@ -92,16 +93,46 @@ class Console:
             await asyncio.sleep(.35)
         print("Discovery expired after 20 minutes without operator input or inspection.")
 
+    async def transmit(self, request):
+        if not self.ptt or request.headers.get("Origin") != "http://" + HOST:
+            raise web.HTTPForbidden()
+        browser = web.WebSocketResponse(max_msg_size=512, compress=False, timeout=1)
+        await browser.prepare(request)
+        try:
+            auth = await browser.receive_json(timeout=4)
+            if (not isinstance(auth, dict) or not isinstance(auth.get("key"), str)
+                    or not secrets.compare_digest(auth["key"].encode(), self.key.encode())):
+                return browser
+            self.last = time.monotonic()
+            async with self.session.ptt(auth.get("talkgroup")) as upstream:
+                async def forward(source, destination):
+                    async for msg in source:
+                        if msg.type == WSMsgType.TEXT:
+                            await destination.send_str(msg.data)
+                        elif msg.type == WSMsgType.BINARY:
+                            await destination.send_bytes(msg.data)
+                        else:
+                            return
+                await race(forward(browser, upstream), forward(upstream, browser))
+        except (ClientError, TimeoutError, ValueError, TypeError, OSError):
+            if not browser.closed:
+                await browser.send_json({"result": "unavailable"})
+        finally:
+            await browser.close()
+        return browser
+
     async def handle(self, request):
         if request.host != HOST or request.headers.get("Origin", "http://" + HOST) != "http://" + HOST:
             raise web.HTTPForbidden()
+        if request.path == "/ptt":
+            return await self.transmit(request)
         if request.path == "/codec.js":
             return web.FileResponse(Path(__file__).parent / "worker" / "codec.js")
         if request.path == "/":
             return web.Response(text=Path(__file__).with_name("console.html").read_text(),
                                 content_type="text/html", headers={
                                     "Content-Security-Policy": "default-src 'none'; script-src 'self' 'unsafe-inline'; "
-                                    "style-src 'unsafe-inline'; connect-src 'self'; img-src blob:; frame-ancestors 'none'",
+                                    "style-src 'unsafe-inline'; connect-src 'self' ws://127.0.0.1:8789; img-src blob:; frame-ancestors 'none'",
                                     "Referrer-Policy": "no-referrer"})
         if not secrets.compare_digest(request.headers.get("X-Discovery", "").encode(), self.key.encode()):
             raise web.HTTPUnauthorized()
@@ -109,6 +140,7 @@ class Console:
         if request.path == "/rx":
             return await self.listen(request)
         if request.path == "/frame":
+            headers["X-PTT"] = "1" if self.ptt else "0"
             headers["X-Audio"] = "relay" if self.rx else "off"
             if not self.image or request.query.get("since") == str(self.serial):
                 return web.Response(status=204, headers=headers)
@@ -173,7 +205,7 @@ class Console:
 
     def application(self):
         app = web.Application(client_max_size=4096)
-        for path in ("/", "/frame", "/screen", "/rx", "/codec.js"):
+        for path in ("/", "/frame", "/screen", "/rx", "/codec.js", "/ptt"):
             app.router.add_get(path, self.handle, allow_head=False)
         for path in ("/input", "/end", "/hangup", "/onboarding", "/navigation"):
             app.router.add_post(path, self.handle)
@@ -184,6 +216,8 @@ async def run():
     if os.getenv("RELAY_DIALOG_PROBE") != "1":
         raise RuntimeError("Use the discovery Compose override")
     options = {"audio": "relay"} if os.getenv("HEADLESS_RX") == "1" else {}
+    if options and os.getenv("HEADLESS_PTT") == "1":
+        options["ptt"] = True
     async with station("http://127.0.0.1:8787", os.environ["HEADLESS_TOKEN"], display="png", **options) as session:
         await session.ready()
         async with session.channel("control") as ws:

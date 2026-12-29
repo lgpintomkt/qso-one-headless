@@ -69,7 +69,8 @@ One connection per channel. Duplicate connections return 409.
 | --- | --- |
 | /events | Read-only JSON snapshots starting with current state. Poll GET after disconnect. |
 | /control | Wait for ready. Send JSON commands below. Frame replies are binary PNG or JPEG or JSON with unchanged=true. |
-| /audio | Wait for the text ready, then exchange 40 ms binary packets. |
+| /audio | Wait for the text ready, then exchange 40 ms binary packets. Receive only for PTT leases. |
+| /ptt?talkgroup=268401 | One verified BrandMeister group press. See the PTT protocol below. |
 | /media | Wait for ready. Send request-offer, offer/answer with sdp, or ice-candidate with candidate. Incoming Cuttlefish signals are wrapped in a signal field. |
 
 ```json
@@ -405,3 +406,51 @@ Two matching valid outcomes are still required. A valid intervening
 directory interrupts connection confirmation. A different connected
 group stops verification. A focus failure stops the request. If the
 outcome remains unconfirmed, check GET /state before any further input.
+
+
+## Experimental push-to-talk API (0.5.3)
+
+The trusted gateway controls operator access. Enable `HEADLESS_PTT=1` on
+the backend and request `{"audio":"relay","ptt":true}` at lease creation.
+The station reports `experimental_ptt` in capabilities. The gateway must
+authorize the operator and intended talkgroup. Use `"display":"off"` for
+a headless client that has already arranged onboarding. Wait for
+`audio_ready`. Keep the lease heartbeat and any open audio/control sockets
+running. The regular `/audio` socket becomes receive-only for this lease.
+Sending microphone data there ends the channel and lease.
+
+Open the bearer-authenticated session WebSocket `/ptt?talkgroup=268401`
+(or `Session.ptt(268401)`) once per gesture. No browser Origin is accepted
+on the station API. The Discovery proxy keeps the bearer token server-side.
+The endpoint checks the English BrandMeister listening panel, requested
+active group, selected PTT mode and unique foreground TX button. Inspection
+can take up to 23 seconds. During this operation conflicting input and
+radio actions are blocked. No coordinates are supplied by the client.
+
+1. Wait for `{"ready":"<nonce>","talkgroup":268401}`. Check the group.
+   Require a fresh operator press within five seconds. Send
+   `{"down":"<nonce>"}` only while held. Never queue a press during inspection.
+2. On `{"capture":true}`, send live 320-byte Relay packets every 40 ms
+   while held, including silence. The first packet proves capture is running
+   and is discarded. Wait for `{"pressed":true}` before speaking.
+3. On release immediately stop capture and send the literal text frame
+   `up` even if still waiting for acknowledgement. Close on loss of control.
+   Expect `{"result":"released"}` for an acknowledged UP. The socket closes.
+   ADB acknowledgements do not establish that the radio transmitted or stopped.
+4. Other results include `blocked`, `cancelled`, `timeout`, `interrupted`,
+   `down_unconfirmed` and `release_unconfirmed`. On errors or missing
+   acknowledgement inspect the radio directly. Never replay a press.
+
+The server attempts UP on socket loss, bad packets, an 800 ms packet gap,
+or the 30 second limit. An unconfirmed UP stops the lease. Closing only
+the PTT socket normally leaves RX and the guest running. Deadlines initiate
+release. Android command latency can delay it. These safeguards apply
+to the PTT endpoint. Raw pointer access remains privileged.
+
+For Discovery, enable both HEADLESS_PTT on the backend and HEADLESS_RX=1
+on console.py. Enter the active group and choose **Prepare mic**. This
+requests local microphone access and inspects the guest without pressing
+TX. Cancel or wait for expiry for a non-transmitting check. **Hold to
+transmit** is a live action. Playback mutes on press. Select Listen again
+after release. Browser microphone permission and Android microphone
+permission are separate.

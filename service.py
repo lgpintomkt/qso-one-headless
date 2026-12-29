@@ -12,9 +12,10 @@ import discovery
 import bridge
 import transport
 import radio
+import ptt
 
 SOCKET = "/run/qso-one-headless/guest.sock"
-VERSION = "0.5.2"
+VERSION = "0.5.3"
 BOOT_SECONDS = int(os.getenv("HEADLESS_BOOT_SECONDS", "360"))
 if not 60 <= BOOT_SECONDS <= 900:
     raise ValueError("HEADLESS_BOOT_SECONDS must be between 60 and 900")
@@ -52,7 +53,8 @@ class Lease:
         return dict(id=self.id, state=self.state, stage=self.stage,
                     notifications=self.notifications,
                     lease_seconds=self.station.ttl, startup_seconds=STARTUP_SECONDS, display=self.display,
-                    audio=self.options.get("audio"), audio_ready=bool(self.voice and self.voice.ready
+                    audio=self.options.get("audio"), ptt=self.options.get("ptt", False),
+                    audio_ready=bool(self.voice and self.voice.ready
                     and self.state == "ready"), levels=self.voice.levels if self.voice else {},
                     frames=self.voice.stats if self.voice else {})
 
@@ -138,27 +140,30 @@ class Station:
             await self.current.task
 
     async def status(self, request):
+        ptt_enabled = os.getenv("HEADLESS_PTT") == "1"
         return web.json_response(dict(
             version=VERSION, boot_seconds=BOOT_SECONDS, busy=self.current is not None,
             manager_socket=Path(self.socket).is_socket(),
-            modes=["ephemeral"], channels=["control", "media", "events", "audio"],
+            modes=["ephemeral"], channels=["control", "media", "events", "audio"] + (["ptt"] if ptt_enabled else []),
             bridge_online=self.worker.online(), display_profiles=["png", *bridge.PROFILES],
             audio_formats=bridge.FORMATS,
             automation=["onboarding", "login_form", "screen_state", "screen_inspection"],
-            experimental_dmr=self.dmr, max_sessions=1))
+            experimental_ptt=ptt_enabled, experimental_dmr=self.dmr, max_sessions=1))
 
     async def create(self, request):
         try:
             data = await request.json() if request.can_read_body else {}
         except (ValueError, web.HTTPBadRequest):
             raise web.HTTPBadRequest(text="Invalid JSON")
-        if (not isinstance(data, dict) or set(data) - {"mode", "licensed", "private", "login", "display", "audio"}
+        if (not isinstance(data, dict) or set(data) - {"mode", "licensed", "private", "login", "display", "audio", "ptt"}
                 or data.get("mode", "ephemeral") != "ephemeral"
-                or any(type(data[k]) is not bool for k in ("licensed", "private") if k in data)):
+                or any(type(data[k]) is not bool for k in ("licensed", "private", "ptt") if k in data)):
             raise web.HTTPBadRequest(text="Invalid session options")
         if (data.get("display", "png") not in ("png", "off", *bridge.PROFILES)
                 or data.get("audio", "relay") not in bridge.FORMATS):
             raise web.HTTPBadRequest(text="Unsupported media options")
+        if data.get("ptt") and (os.getenv("HEADLESS_PTT") != "1" or data.get("audio") != "relay"):
+            raise web.HTTPForbidden(text="PTT disabled or missing Relay audio")
         if ("audio" in data or data.get("display", "png") in bridge.PROFILES) and not self.worker.online():
             raise web.HTTPServiceUnavailable(text="Media worker unavailable")
         if "login" in data:
@@ -284,6 +289,8 @@ class Station:
     async def channel(self, request):
         lease = self.lookup(request)
         kind = request.match_info["kind"]
+        if kind == "ptt":
+            return await ptt.serve(request, lease)
         if ((kind == "audio" and "audio" not in lease.options)
                 or (kind == "media" and (lease.voice or lease.display == "off" or "radio" in lease.channels))
                 or (kind == "control" and lease.display == "off")):
@@ -312,7 +319,7 @@ class Station:
                 finally:
                     lease.listeners.remove(queue)
             elif kind == "audio":
-                await lease.voice.audio(ws)
+                await lease.voice.audio(ws, receive_only=lease.options.get("ptt", False))
             elif kind == "control":
                 await transport.control(ws, lease.voice, bridge.PROFILES.get(lease.display),
                                         touch=lease.touch, guard=lease.guard)
@@ -360,7 +367,7 @@ def build(token, socket=SOCKET, ttl=60, *, worker=None, serve_worker=False, dmr=
     for action in ("connect", "disconnect", "hangup", "onboarding", "navigation"):
         app.router.add_post(path + "/" + action, station.radio_request)
     app.router.add_post(path + "/heartbeat", station.heartbeat)
-    app.router.add_get(path + "/{kind:events|control|media|audio}", station.channel)
+    app.router.add_get(path + "/{kind:events|control|media|audio|ptt}", station.channel)
     return app
 
 

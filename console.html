@@ -17,6 +17,11 @@ pre{height:39vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;backgr
 <header><b>QSO One &nbsp; / &nbsp; <strong>Discovery</strong></b><button id="end">End session</button></header>
 <main><figure><img id="live" draggable="false" alt="Waiting for Android"></figure>
 <section>
+<fieldset id="transmit" hidden><legend>Live BrandMeister PTT</legend>
+<div><input id="tg" aria-label="Active talkgroup" placeholder="Active talkgroup" inputmode="numeric" maxlength="8">
+<button id="prepare">Prepare mic</button>
+<button id="hold" disabled style="touch-action:none;user-select:none;background:#802d22">Hold to transmit</button></div>
+<p id="txstate" role="status">Holding transmits live. Release to stop. Limit 30 seconds.</p></fieldset>
 <p id="monitor" hidden><button id="listen">Listen</button> <span id="rx" role="status">Receive audio off</span></p>
 <div><button id="back">Back</button><input id="entry" type="password" maxlength="128" autocomplete="off" placeholder="Text for focused field"><button id="send">Send text</button></div>
 <div style="margin-top:10px"><button id="up">↑ Scroll up</button><button id="down">↓ Scroll down</button></div>
@@ -88,11 +93,97 @@ $('listen').onclick=async()=>{
   }
  }catch(e){if(listener===current)stopAudio('Audio stopped. Check the session and try Listen again.')}
 };
-window.onpagehide=()=>stopAudio();
+let tx;
+function finish(t,message){
+ if(!t||t!==tx)return;
+ tx=null;
+ t.pipe?.close();
+ t.stream?.getTracks().forEach(track=>track.stop());
+ t.ctx?.close().catch(()=>{});
+ if(t.ws?.readyState===1&&t.pressed&&!t.done){
+  const ws=t.ws;
+  ws.onmessage=e=>{
+   const result=JSON.parse(e.data).result;
+   if(result&&!tx)$('txstate').textContent=result==='released'?'Android acknowledged release.':'PTT '+result+'. Check Android.';
+  };
+  ws.send('up');
+  setTimeout(()=>{if(ws.readyState<2)ws.close()},4500);
+ }else if(t.ws&&t.ws.readyState<2)t.ws.close();
+ $('hold').disabled=true;
+ $('prepare').textContent='Prepare mic';
+ $('tg').disabled=false;
+ $('txstate').textContent=message;
+}
+function release(){
+ finish(tx,tx?.pressed?'Release requested. Check Android.':'Cancelled');
+}
+$('prepare').onclick=async()=>{
+ if(tx)return release();
+ const group=Number($('tg').value);
+ if(!/^[1-9][0-9]{0,7}$/.test($('tg').value)||group>16777215){
+  $('txstate').textContent='Enter the active talkgroup number.';return;
+ }
+ const t=tx={group};
+ $('tg').disabled=true;
+ $('prepare').textContent='Cancel';
+ $('txstate').textContent='Requesting microphone access…';
+ try{
+  t.ctx=new AudioContext();
+  await t.ctx.resume();
+  await t.ctx.audioWorklet.addModule('/codec.js');
+  if(t!==tx)return;
+  const stream=await navigator.mediaDevices.getUserMedia({audio:true});
+  if(t!==tx){stream.getTracks().forEach(track=>track.stop());return}
+  t.stream=stream;
+  const track=stream.getAudioTracks()[0];
+  track.onended=track.onmute=()=>finish(t,'Microphone unavailable. Check Android.');
+  if(track.muted||track.readyState!=='live')throw Error();
+  $('txstate').textContent='Checking TG '+group+'…';
+  const ws=t.ws=new WebSocket('ws://'+location.host+'/ptt');
+  ws.onopen=()=>{if(tx===t)ws.send(JSON.stringify({key:sessionStorage.keyValue,talkgroup:group}))};
+  ws.onclose=()=>finish(t,'PTT closed. Check Android.');
+  ws.onmessage=e=>{
+   if(t!==tx)return;
+   try{
+    const msg=JSON.parse(e.data);
+    if(msg.ready&&msg.talkgroup===group){
+     t.ready=msg.ready;
+     $('hold').disabled=false;
+     $('txstate').textContent='TG '+group+' ready for 5 seconds. Hold to transmit live.';
+    }else if(msg.capture&&t.pressed){
+     t.pipe=window.voicePipe(t.ctx,t.ctx.destination,ws);
+     t.pipe.capture(stream);
+    }else if(msg.pressed&&t.pressed){
+     $('txstate').textContent='PTT pressed on TG '+group+'. Release to stop.';
+    }else {t.done=true;finish(t,'PTT '+(msg.result||'stopped')+'. Check Android.')}
+   }catch{finish(t,'PTT interrupted. Check Android.')}
+  };
+ }catch{finish(t,'Microphone or PTT unavailable.')}
+};
+$('hold').onpointerdown=e=>{
+ const t=tx;
+ if(!e.isPrimary||e.button!==0||!t?.ready||t.pressed||t.ws.readyState!==1)return;
+ e.preventDefault();
+ try{
+  $('hold').setPointerCapture(e.pointerId);
+  t.pointer=e.pointerId;
+  if(listener)stopAudio('Playback muted for PTT');
+  t.pressed=true;
+  t.ws.send(JSON.stringify({down:t.ready}));
+  $('txstate').textContent='Requesting PTT…';
+ }catch{release()}
+};
+$('hold').onpointerup=$('hold').onpointercancel=$('hold').onlostpointercapture=e=>{
+ if(tx?.pointer===e.pointerId)release();
+};
+window.onblur=()=>{if(tx?.ws)release()};
+document.onvisibilitychange=()=>{if(document.hidden)release()};
+window.onpagehide=()=>{release();stopAudio()};
 async function poll(){
  if(ended)return;
  try{
   const r=await api('frame?since='+frame);
+  $('transmit').hidden=r.headers.get('X-PTT')!=='1';
   $('monitor').hidden=r.headers.get('X-Audio')!=='relay';
   if(r.status===200&&!down&&!ended){
    const next=await r.blob();
@@ -205,6 +296,7 @@ $('json').onclick=()=>save(new Blob([JSON.stringify(fixture,null,2)]),'json');
 $('xml').onclick=()=>save(new Blob([fixture.xml]),'xml');
 $('png').onclick=()=>save(blob,'png');
 $('end').onclick=async()=>{
+ release();
  try{await api('end',{});ended=true;stopAudio();sessionStorage.removeItem('keyValue');URL.revokeObjectURL(img.src);document.body.textContent='Session ended. Check cleanup in the terminal.'}
  catch(e){say(e.message)}
 };

@@ -165,6 +165,21 @@ class CallPanelTest(unittest.IsolatedAsyncioTestCase):
             "[10,20][30,60]", "[587,222][678,313]")
         self.xml = "<hierarchy>" + wrap(panel) + wrap(wrap(body)) + "</hierarchy>"
 
+    def test_ptt_guard(self):
+        import ptt
+        xml = self.xml.replace('content-desc="PTT"', 'content-desc="PTT" selected="true"')
+        tx = node("Push to talk&#10;TX&#10;Push to talk", True).replace(
+            'text=', 'content-desc=').replace('[10,20][30,60]', '[42,912][678,1037]')
+        xml = xml.replace('</hierarchy>', tx + '</hierarchy>')
+        self.assertEqual(ptt.target(radio.parse_dump(xml), 268401), (360, 974))
+        self.assertIsNone(ptt.target(radio.parse_dump(xml), 9))
+        for bad in (xml.replace(tx, tx * 2), xml.replace(tx, ''),
+                    xml.replace('selected="true"', 'selected="false"'),
+                    xml.replace("Listening", "Transmitting"),
+                    xml.replace("BrandMeister", "TGIF"),
+                    xml.replace(tx, tx + tx.replace('Push to talk', 'Overlay'))):
+            self.assertIsNone(ptt.target(radio.parse_dump(bad), 268401))
+
     async def test_hangup(self):
         import discovery
         report = discovery.snapshot(self.xml)

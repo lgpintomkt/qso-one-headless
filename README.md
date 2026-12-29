@@ -5,15 +5,17 @@ QSO One Headless is a self-hosted project for running a QSO One digital voice st
 **Status** — Experimental. The first implementation provides an exclusive,
 disposable Android session, onboarding and optional sign-in automation,
 PNG and adaptive JPEG display, input controls, direct WebRTC signaling and an audio bridge. It requires a
-separately prepared Cuttlefish image. Live Android and audio validation
-is still pending.
+separately prepared Cuttlefish image. Receive audio has been heard in Discovery on a WSL Cuttlefish guest.
+Live transmit validation is pending.
 
 ## How it works
 
 Headless runs the QSO One Android app in a virtual device using Cuttlefish. It automates startup and exposes the station through a private API. The state API reports recognized screens without returning raw UI text.
 An experimental adapter can select a visible BrandMeister talkgroup or
 disconnect on matching English screens. It is disabled by default.
-Push-to-talk (PTT) still requires manual controls.
+The optional [push-to-talk WebSocket](API.md#experimental-push-to-talk-api-053)
+accepts a group-bound press and live Relay microphone packets. It defaults
+to disabled. Discovery provides a small test client for this same API.
 
 Clients can request screen frames and send touch and keyboard input.
 

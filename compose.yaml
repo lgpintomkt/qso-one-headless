@@ -8,6 +8,7 @@ services:
       HEADLESS_BIND: "0.0.0.0"
       HEADLESS_NOTIFICATIONS: "${HEADLESS_NOTIFICATIONS:-0}"
       HEADLESS_DMR: "${HEADLESS_DMR:-0}"
+      HEADLESS_PTT: "${HEADLESS_PTT:-0}"
       CVD_ID: "${CVD_ID:-cvd_1-1-1}"
     ports:
       - "127.0.0.1:8787:8787"
