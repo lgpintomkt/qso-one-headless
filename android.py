@@ -226,11 +226,11 @@ def target(node):
     return (x + r) // 2, (y + b) // 2
 
 
-async def form_xml():
+async def form_xml(seconds=6):
     return await shell("""umask 077
 f=$(mktemp /data/local/tmp/relay.XXXXXX) || exit 1
 trap 'rm -f "$f"' EXIT
-uiautomator dump "$f" >/dev/null 2>&1 && cat "$f" """, 6)
+uiautomator dump "$f" >/dev/null 2>&1 && cat "$f" """, seconds)
 
 
 async def login_screen():

@@ -343,3 +343,16 @@ the previous group as connectable confirm the call ended. Provider On can
 persist. The response describes UI confirmation only. A later directory
 read alone cannot prove that a call ended. On 409 or 504 inspect again
 before taking any further action. Never automatically retry a hangup.
+
+### Active row verification (0.4.7)
+
+Radio and discovery reads allow 15 seconds for each UIAutomator dump.
+Login keeps its original timeout. The action deadline is 90 seconds.
+The operator must keep renewing the lease while a request is pending.
+
+The active Stop listening row must contain the current numeric group.
+If fewer than two TG header labels are available, the row must also belong
+to the search directory and have a scan control. The foreground panel must
+contain Recently heard, PTT and the associated TX control. Conflicting
+TG labels, explicit transmission or disconnection in progress, and
+ambiguous targets prevent a tap. The idle Listening caption is optional.

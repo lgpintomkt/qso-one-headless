@@ -72,9 +72,8 @@ def call_panel(tree):
     views = [desc(n) for n in panel if n.get("class", "").endswith(".View")]
     if not {"dmr", "brandmeister", "group", "tx", "rx"} <= set(views):
         return blocked
-    ids = [group(v) for v in views if group(v)]
-    if len(ids) != 2 or ids[0] != ids[1]:
-        return blocked
+    # Traffic can replace the listening caption and the header labels.
+    # Require the number in the active row, never a generic directory match.
     row = stops[0]
     if not len(row) or not button(row[0]):
         return blocked
@@ -82,11 +81,33 @@ def call_panel(tree):
     if desc(row) != "stop listening to":
         if not lines or desc(row) != "stop listening to " + lines.pop(0).strip():
             return blocked
-    if not lines or lines[0].strip() != str(ids[0]):
+    if not lines or not re.fullmatch(r"[1-9][0-9]{0,7}", lines[0].strip()):
         return blocked
-    connected = Screen("dmr_connected", "connected", ids[0], provider_status="on", call_type="group")
-    if (not any(v == "listening" or v.startswith("listening ") for v in views)
-            or any(desc(n).startswith(("transmitting", "disconnecting")) for n in nodes)
+    number = int(lines[0])
+    if number > 16777215:
+        return blocked
+    ids = [group(v) for v in views if group(v)]
+    if any(v != number for v in ids):
+        return blocked
+    for v in views:
+        if re.search(r"\b(?:tg|talkgroup)\b", v) and group(v) != number:
+            return blocked
+    if len(ids) < 2:
+        # Without the duplicate header, require the independent foreground
+        # call controls and the active row in the same My TGs list.
+        search = next(n for n in nodes if n.get("class", "").endswith("EditText"))
+        ancestors = set()
+        parent = row
+        while parent in parents:
+            parent = parents[parent]
+            ancestors.add(parent)
+        if (parents[search] not in ancestors or "recently heard" not in views
+                or not any(desc(n) == "push to talk tx push to talk" and button(n)
+                           for n in parents[panel])
+                or not any(desc(n).endswith("from scan") for n in row[1:])):
+            return blocked
+    connected = Screen("dmr_connected", "connected", number, provider_status="on", call_type="group")
+    if (any(desc(n).startswith(("transmitting", "disconnecting")) for n in nodes)
             or not any(desc(n) == "ptt" and button(n) for n in panel.iter("node"))
             or len(end)):
         return connected
@@ -245,7 +266,7 @@ def inspect(xml):
 
 async def observe():
     await android.verify_focus()
-    xml = await android.form_xml()
+    xml = await android.form_xml(seconds=15)
     await android.verify_focus()
     return inspect(xml)
 

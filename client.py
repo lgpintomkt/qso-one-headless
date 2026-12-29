@@ -17,17 +17,17 @@ class Session:
             return await response.json()
 
     async def state(self):
-        async with self.http.get(self.url + "/state", timeout=20) as response:
+        async with self.http.get(self.url + "/state", timeout=27) as response:
             return await response.json()
 
     async def connect_dmr(self, talkgroup):
         data = {"network": "dmr", "server": "brandmeister", "talkgroup": talkgroup}
-        async with self.http.post(self.url + "/connect", json=data, timeout=50,
+        async with self.http.post(self.url + "/connect", json=data, timeout=95,
                                   allow_redirects=False) as response:
             return await response.json()
 
     async def disconnect(self):
-        async with self.http.post(self.url + "/disconnect", timeout=50,
+        async with self.http.post(self.url + "/disconnect", timeout=95,
                                   allow_redirects=False) as response:
             return await response.json()
 

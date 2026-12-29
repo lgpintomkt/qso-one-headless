@@ -14,7 +14,7 @@ import transport
 import radio
 
 SOCKET = "/run/qso-one-headless/guest.sock"
-VERSION = "0.4.6"
+VERSION = "0.4.7"
 BOOT_SECONDS = int(os.getenv("HEADLESS_BOOT_SECONDS", "360"))
 if not 60 <= BOOT_SECONDS <= 900:
     raise ValueError("HEADLESS_BOOT_SECONDS must be between 60 and 900")
@@ -240,7 +240,7 @@ class Station:
             raise web.HTTPConflict(text="Station not available for inspection")
         lease.channels["radio"] = asyncio.current_task()
         try:
-            async with lease.guard, asyncio.timeout(45 if change else 15):
+            async with lease.guard, asyncio.timeout(90 if change else 23):
                 try:
                     if onboarding:
                         navigation = (data["action"] == "open_master_picker" or

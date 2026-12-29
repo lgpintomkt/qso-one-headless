@@ -180,7 +180,7 @@ async def foreground():
 
 async def inspect_screen():
     before = await foreground()
-    xml = await android.form_xml()
+    xml = await android.form_xml(seconds=15)
     if await foreground() != before:
         raise android.FocusLost("focus_changed")
     return snapshot(xml, before == "permission")

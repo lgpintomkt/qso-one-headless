@@ -190,3 +190,21 @@ class CallPanelTest(unittest.IsolatedAsyncioTestCase):
                     self.xml.replace("</hierarchy>", node("PTT", True).replace(
                         "[10,20][30,60]", "[587,222][678,313]") + "</hierarchy>")):
             self.assertFalse(radio.inspect(xml).targets)
+
+    async def test_active_row_without_idle_labels(self):
+        tx = node("Push to talk TX Push to talk", True).replace("text=", "content-desc=")
+        xml = self.xml.replace("TG 268401", "Other").replace(
+            "Listening (no traffic yet)", "Recently heard").replace("</hierarchy>", tx + "</hierarchy>")
+        self.dump.return_value = xml
+        observed = await radio.observe()
+        self.dump.assert_awaited_once_with(seconds=15)
+        self.assertEqual(observed.talkgroup, 268401)
+        self.assertEqual(observed.targets, {"disconnect": (632, 267)})
+        for bad in (xml.replace("Recently heard", "Unknown"), xml.replace(tx, ""),
+                    xml.replace("Other", "TG 9", 1), xml.replace("from scan", "other"),
+                    xml.replace("Stop listening to", "Connect to")):
+            self.assertFalse(radio.inspect(bad).targets)
+        self.dump.return_value = xml.replace("268401", "268402")
+        with self.assertRaises(radio.Rejected):
+            await radio.change(None, expected_group=268401)
+        self.shell.assert_not_awaited()

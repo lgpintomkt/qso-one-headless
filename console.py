@@ -80,7 +80,7 @@ class Console:
                 raise web.HTTPBadRequest()
             try:
                 async with self.session.http.post(self.session.url + "/hangup", json=data,
-                                                  timeout=50, raise_for_status=False) as response:
+                                                  timeout=95, raise_for_status=False) as response:
                     if response.status == 200:
                         return web.Response(text="Talkgroup disconnected. Inspect again.")
                     if response.status in (400, 403, 409):
@@ -91,7 +91,7 @@ class Console:
         async with self.lock:
             if request.path == "/screen":
                 try:
-                    async with self.session.http.get(self.session.url + "/screen", timeout=20,
+                    async with self.session.http.get(self.session.url + "/screen", timeout=27,
                                                      raise_for_status=False) as response:
                         if response.content_type == "application/json":
                             return web.json_response(await response.json(), status=response.status, headers=headers)
@@ -105,7 +105,7 @@ class Console:
             if request.path in ("/onboarding", "/navigation"):
                 try:
                     async with self.session.http.post(self.session.url + request.path, json=data,
-                                                      timeout=20, raise_for_status=False) as response:
+                                                      timeout=30, raise_for_status=False) as response:
                         if response.status == 202:
                             return web.Response(text="Step sent. Inspect again to confirm.")
                 except (ClientError, TimeoutError):
