@@ -366,3 +366,18 @@ class StationTest(unittest.IsolatedAsyncioTestCase):
             response = await self.client.get(self.path + "/state", headers=AUTH)
             self.assertEqual(response.status, 503)
             self.assertEqual(await response.json(), {"error": "permission_prompt"})
+
+    async def test_permission_diagnosis_is_read_only(self):
+        await self.create()
+        await self.wait()
+        focus = "mCurrentFocus=Window{u0 com.android.permissioncontroller/private}"
+        xml = ('<hierarchy><node package="com.android.permissioncontroller" '
+               'resource-id="com.android.permissioncontroller:id/permission_message" '
+               'text="Allow QSO One to send you notifications?"/></hierarchy>')
+        with patch("android.shell", return_value=focus) as shell, patch("android.form_xml", return_value=xml):
+            response = await self.client.get(self.path + "/state?diagnose=1", headers=AUTH)
+            self.assertEqual(response.status, 503)
+            self.assertEqual(await response.json(), {"error": "permission_prompt",
+                                                     "permission": "notifications"})
+            self.assertEqual([call.args[0] for call in shell.await_args_list],
+                             ["dumpsys window | grep mCurrentFocus"] * 2)

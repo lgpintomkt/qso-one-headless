@@ -283,3 +283,45 @@ async def sign_in(load, keyboard, notify):
         if clean == 2:
             return
     raise Problem("Sign-in not confirmed")
+
+
+def permission_kind(xml):
+    """Classify only a system dialog naming QSO One. No raw labels leave here."""
+    try:
+        tree = ET.fromstring(xml)
+    except ET.ParseError:
+        return "unknown"
+    controllers = {"com.android.permissioncontroller", "com.google.android.permissioncontroller"}
+    kinds = set()
+    for node in tree.iter("node"):
+        package = node.get("package")
+        if package not in controllers or node.get("visible-to-user") == "false":
+            continue
+        if node.get("resource-id") != package + ":id/permission_message":
+            continue
+        label = " ".join((node.get("text") or node.get("content-desc") or "").casefold().split())
+        if not re.search(r"\bqso\s*one\b", label):
+            return "unknown"
+        for kind, pattern in (
+            ("notifications", r"\bnotifications?\b|\bnotificaç(?:ão|ões)\b"),
+            ("microphone", r"\bmicrophone\b|\brecord audio\b|\bmicrofone\b|\bgravar (?:o )?áudio\b"),
+            ("nearby_devices", r"\bnearby devices\b|\bdispositivos (?:próximos|nas proximidades)\b"),
+            ("location", r"\blocation\b|\blocalização\b"),
+            ("camera", r"\bc[aâ]m[ae]ra\b"),
+        ):
+            if re.search(pattern, label):
+                kinds.add(kind)
+    return kinds.pop() if len(kinds) == 1 else "unknown"
+
+
+async def diagnose_permission():
+    """Inspect an already detected prompt and check that focus did not leave it."""
+    try:
+        xml = await form_xml()
+        await verify_focus()
+    except FocusLost as exc:
+        if str(exc) == "permission_prompt":
+            return permission_kind(xml)
+    except (Problem, OSError, a.IncompleteReadError):
+        pass
+    return "unknown"

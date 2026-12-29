@@ -78,3 +78,23 @@ class RadioTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(radio.Unconfirmed):
             await radio.change(268)
         self.shell.assert_awaited_once()
+
+
+class PermissionTest(unittest.TestCase):
+    def test_controller_only_and_ambiguous_labels(self):
+        template = ('<hierarchy><node package="com.google.android.permissioncontroller" '
+                    'resource-id="com.google.android.permissioncontroller:id/permission_message" '
+                    'text="{}"/></hierarchy>')
+        for message, expected in [
+            ("Permitir que QSO One grave áudio com o microfone?", "microphone"),
+            ("Permitir que QSO One envie notificações?", "notifications"),
+            ("Allow QSO One to record audio?", "microphone"),
+            ("Allow QSO One to find nearby devices?", "nearby_devices"),
+            ("Allow QSO One to access location and camera?", "unknown"),
+            ("Allow Another App to record audio?", "unknown"),
+        ]:
+            with self.subTest(message=message):
+                self.assertEqual(android.permission_kind(template.format(message)), expected)
+        fake = template.replace("com.google.android.permissioncontroller", android.PKG)
+        self.assertEqual(android.permission_kind(fake.format("QSO One microphone")), "unknown")
+        self.assertEqual(android.permission_kind("<malformed>"), "unknown")

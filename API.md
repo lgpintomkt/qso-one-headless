@@ -142,6 +142,17 @@ verified focus. No screen content is logged. Unknown means the adapter has no ma
 display or audio testing. These checks do not prove audibility, microphone
 routing, radio connectivity or physical container deletion.
 
+### Permission diagnostics
+
+GET `/v1/sessions/{id}/state?diagnose=1` adds a read-only UI inspection
+when Android's permission controller holds focus. HTTP 503 still indicates
+that the app is unavailable. The extra `permission` field reports a hint
+from a visible English or Portuguese system message naming QSO One.
+The probe includes these hints in `permission_prompts`. Possible values
+are notifications, microphone, nearby_devices, location, camera and unknown.
+An unrecognized, ambiguous or unreadable message yields unknown. This check
+never taps a button, changes grants or returns raw dialog text.
+
 ## Screen state and experimental DMR
 
 GET `/v1/sessions/{id}/state` reads the current Android accessibility tree

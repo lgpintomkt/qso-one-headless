@@ -83,7 +83,7 @@ async def check(base, token, mode, profile):
         await session.ready()
         result["startup_seconds"] = round(time.monotonic() - before, 2)
         for attempt in range(3):
-            async with session.http.get(session.url + "/state", timeout=20,
+            async with session.http.get(session.url + "/state?diagnose=1", timeout=20,
                                         raise_for_status=False) as response:
                 if response.status == 200:
                     result["screen"] = (await response.json())["screen"]
@@ -91,7 +91,13 @@ async def check(base, token, mode, profile):
                 if response.status not in (503, 504):
                     response.raise_for_status()
                     raise CheckFailure("Unexpected state response")
-                reason = (await response.json()).get("error")
+                detail = await response.json()
+                reason = detail.get("error")
+                if reason == "permission_prompt":
+                    kind = detail.get("permission")
+                    if kind not in ("notifications", "microphone", "nearby_devices", "location", "camera"):
+                        kind = "unknown"
+                    result.setdefault("permission_prompts", []).append(kind)
                 if reason not in ("no_focus", "permission_prompt", "system_ui", "other_window",
                                   "screen_unavailable", "timeout"):
                     reason = "unknown"

@@ -13,7 +13,7 @@ import transport
 import radio
 
 SOCKET = "/run/qso-one-headless/guest.sock"
-VERSION = "0.3.2"
+VERSION = "0.3.3"
 BOOT_SECONDS = int(os.getenv("HEADLESS_BOOT_SECONDS", "360"))
 if not 60 <= BOOT_SECONDS <= 900:
     raise ValueError("HEADLESS_BOOT_SECONDS must be between 60 and 900")
@@ -218,7 +218,15 @@ class Station:
         lease.channels["radio"] = asyncio.current_task()
         try:
             async with lease.guard, asyncio.timeout(45 if change else 15):
-                screen = await radio.change(destination) if change else await radio.observe()
+                try:
+                    screen = await radio.change(destination) if change else await radio.observe()
+                except android.FocusLost as exc:
+                    if (not change and str(exc) == "permission_prompt"
+                            and request.query.get("diagnose") == "1"):
+                        kind = await android.diagnose_permission()
+                        return web.json_response({"error": "permission_prompt",
+                                                  "permission": kind}, status=503)
+                    raise
                 return web.json_response(screen.public())
         except radio.Rejected as exc:
             return web.json_response({"error": str(exc)}, status=409)
