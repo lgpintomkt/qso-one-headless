@@ -20,6 +20,22 @@ class Session:
         async with self.http.get(self.url + "/state", timeout=27) as response:
             return await response.json()
 
+    async def wait_login(self):
+        async with asyncio.timeout(self.startup_seconds):
+            while True:
+                status = await self.status()
+                if status.get("login_ready"):
+                    return
+                if status["state"] != "starting":
+                    raise RuntimeError("Login unavailable")
+                await asyncio.sleep(.5)
+
+    async def login(self, login):
+        async with self.http.post(self.url + "/login", json={"login": login},
+                                  allow_redirects=False) as response:
+            if response.status != 202:
+                raise RuntimeError("Login submission unconfirmed")
+
     async def microphone_test(self, recording):
         """One 40-second, 8 kHz Relay recording. Do not retry on timeout."""
         if not isinstance(recording, (bytes, bytearray)) or len(recording) != 320000:
@@ -28,7 +44,7 @@ class Session:
                                   timeout=155, allow_redirects=False) as response:
             return await response.json()
 
-    async def finish_setup(self, network="dmr", *, recording=None, skip_mic=False, on_mic=None):
+    async def finish_setup(self, network="dmr", *, recording=None, skip_mic=False, on_mic=None, fast=False):
         """Drive only the known setup pages. Return at any operator decision."""
         if network not in ("dmr", "echolink"):
             raise ValueError("Unsupported initial network")
@@ -37,17 +53,35 @@ class Session:
                  "initial_network_picker": "select:" + network,
                  "network_registration": "defer_registration",
                  "hardware_ptt_tip": "continue_ptt_tip", "screen_tour": "skip_tour"}
+        if fast and skip_mic:
+            raise ValueError("Fast setup requires manual or recorded calibration")
         sent = []
         for _ in range(len(steps) + 1):
-            for attempt in range(3):
-                try:
+            if fast:
+                async with self.http.post(self.url + "/onboarding", json={"next": network},
+                                          timeout=30, allow_redirects=False) as response:
+                    report = await response.json()
+                if "attempted" in report:
+                    sent.append(report["attempted"])
+                    await asyncio.sleep(.25)
+                    continue
+                if report.get("already_attempted"):
+                    # Observe a delayed transition without resubmitting the action.
+                    await asyncio.sleep(.55)
                     async with self.http.get(self.url + "/screen", timeout=27) as response:
-                        report = await response.json()
-                    break
-                except ClientResponseError as error:
-                    if error.status not in (503, 504) or attempt == 2:
-                        raise
-                    await asyncio.sleep(1)
+                        later = await response.json()
+                    if later["screen"] != report["screen"]:
+                        continue
+            else:
+                for attempt in range(3):
+                    try:
+                        async with self.http.get(self.url + "/screen", timeout=27) as response:
+                            report = await response.json()
+                        break
+                    except ClientResponseError as error:
+                        if error.status not in (503, 504) or attempt == 2:
+                            raise
+                        await asyncio.sleep(1)
             screen = report["screen"]
             if screen == "microphone_setup" and (recording is not None or not skip_mic):
                 if recording is None or "mic_test" in sent:

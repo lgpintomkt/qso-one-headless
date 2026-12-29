@@ -151,7 +151,7 @@ async def prepare(notify, *, licensed=False, private=None, attempted=None):
         try:
             if a.get_running_loop().time() >= deadline:
                 break
-            await a.sleep(0.6)
+            await a.sleep(.25 if guided else .6)
             xml = await shell(
                 """umask 077
 f=$(mktemp /data/local/tmp/relay.XXXXXX) || exit 1
@@ -243,7 +243,7 @@ uiautomator dump "$f" >/dev/null 2>&1 && cat "$f" """, seconds)
 
 
 async def login_screen():
-    return login_form(await form_xml())
+    return login_form(await form_xml(seconds=12 if os.getenv("HEADLESS_SETUP") == "1" else 6))
 
 
 class FocusLost(Problem):

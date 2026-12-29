@@ -16,7 +16,7 @@ import ptt
 import mic_test
 
 SOCKET = "/run/qso-one-headless/guest.sock"
-VERSION = "0.5.11"
+VERSION = "0.6.0"
 BOOT_SECONDS = int(os.getenv("HEADLESS_BOOT_SECONDS", "360"))
 if not 60 <= BOOT_SECONDS <= 900:
     raise ValueError("HEADLESS_BOOT_SECONDS must be between 60 and 900")
@@ -24,6 +24,12 @@ if not 60 <= BOOT_SECONDS <= 900:
 HANDOFF_SECONDS = BOOT_SECONDS + 210
 # Allow for onboarding, optional sign-in and client polling.
 STARTUP_SECONDS = HANDOFF_SECONDS + 150
+
+
+def valid_login(login):
+    return (isinstance(login, list) and len(login) == 2 and
+            all(isinstance(s, str) and s.isascii() and s.isprintable() and 0 < len(s) <= 128
+                for s in login))
 
 
 class Lease:
@@ -35,6 +41,10 @@ class Lease:
         self.stage = "Starting Android"
         self.notifications = "pending"
         self.stop = asyncio.Event()
+        self.started = asyncio.get_running_loop().time()
+        self.timings = {}
+        self.login_event = asyncio.Event()
+        self.login_ready = False
         self.listeners = set()
         self.channels = {}
         self.guard = asyncio.Lock()
@@ -52,7 +62,7 @@ class Lease:
         self.deadline = asyncio.get_running_loop().time() + self.station.ttl
 
     def snapshot(self):
-        return dict(id=self.id, state=self.state, stage=self.stage,
+        return dict(timings=dict(self.timings), login_ready=self.login_ready, id=self.id, state=self.state, stage=self.stage,
                     notifications=self.notifications,
                     lease_seconds=self.station.ttl, startup_seconds=STARTUP_SECONDS, display=self.display,
                     audio=self.options.get("audio"), ptt=self.options.get("ptt", False),
@@ -78,16 +88,34 @@ class Lease:
             except TimeoutError:
                 continue
 
+    def mark(self, name):
+        self.timings[name] = round(asyncio.get_running_loop().time() - self.started, 3)
+
     async def prepare(self):
+        self.mark("guest_s")
         async with asyncio.timeout(75):
             status = await android.prepare(self.notify, licensed=self.options.get("licensed", False),
                                            private=self.options.get("private"), attempted=self.attempted_steps)
             self.notifications = status if status in ("command_ok", "disabled") else "unconfirmed"
+        if self.options.get("defer_login"):
+            async with asyncio.timeout(25):
+                if not await android.login_screen():
+                    raise android.Problem("Login form unavailable")
+                await android.verify_focus()
+            self.mark("form_s")
+            self.login_ready = True
+            try:
+                await self.notify("Ready for credentials")
+                await asyncio.wait_for(self.login_event.wait(), 300)
+            finally:
+                self.login_ready = False
         login = self.options.pop("login", None)
         if login:
+            self.mark("submit_s")
             async with asyncio.timeout(60):
                 await android.sign_in(lambda: login, transport.display_keyboard, self.notify)
             del login
+        self.mark("ready_s")
         self.state = "ready"
         await self.notify("Controls available")
         if self.voice:
@@ -145,12 +173,12 @@ class Station:
     async def status(self, request):
         ptt_enabled = os.getenv("HEADLESS_PTT") == "1"
         return web.json_response(dict(
-            version=VERSION, boot_seconds=BOOT_SECONDS, busy=self.current is not None,
+            login_ready=bool(self.current and self.current.login_ready), version=VERSION, boot_seconds=BOOT_SECONDS, busy=self.current is not None,
             manager_socket=Path(self.socket).is_socket(),
             modes=["ephemeral"], channels=["control", "media", "events", "audio"] + (["ptt"] if ptt_enabled else []),
             bridge_online=self.worker.online(), display_profiles=["png", *bridge.PROFILES],
             audio_formats=bridge.FORMATS,
-            automation=["onboarding", "login_form", "screen_state", "screen_inspection"],
+            automation=["defer_login", "next_setup", "onboarding", "login_form", "screen_state", "screen_inspection"],
             microphone_test=mic_test.enabled(), experimental_ptt=ptt_enabled, experimental_dmr=self.dmr, max_sessions=1))
 
     async def create(self, request):
@@ -158,9 +186,9 @@ class Station:
             data = await request.json() if request.can_read_body else {}
         except (ValueError, web.HTTPBadRequest):
             raise web.HTTPBadRequest(text="Invalid JSON")
-        if (not isinstance(data, dict) or set(data) - {"mode", "licensed", "private", "login", "display", "audio", "ptt"}
+        if (not isinstance(data, dict) or set(data) - {"mode", "licensed", "private", "login", "display", "audio", "ptt", "defer_login"}
                 or data.get("mode", "ephemeral") != "ephemeral"
-                or any(type(data[k]) is not bool for k in ("licensed", "private", "ptt") if k in data)):
+                or any(type(data[k]) is not bool for k in ("licensed", "private", "ptt", "defer_login") if k in data)):
             raise web.HTTPBadRequest(text="Invalid session options")
         if (data.get("display", "png") not in ("png", "off", *bridge.PROFILES)
                 or data.get("audio", "relay") not in bridge.FORMATS):
@@ -169,17 +197,32 @@ class Station:
             raise web.HTTPForbidden(text="PTT disabled or missing Relay audio")
         if ("audio" in data or data.get("display", "png") in bridge.PROFILES) and not self.worker.online():
             raise web.HTTPServiceUnavailable(text="Media worker unavailable")
-        if "login" in data:
-            login = data["login"]
-            if (not data.get("licensed") or not isinstance(login, list) or len(login) != 2
-                    or not all(isinstance(s, str) and s.isascii() and s.isprintable()
-                               and 0 < len(s) <= 128 for s in login)):
-                raise web.HTTPBadRequest(text="Invalid login options")
+        if data.get("defer_login") and ("login" in data or data.get("display") != "off"
+                                        or not data.get("licensed") or "private" not in data):
+            raise web.HTTPBadRequest(text="Deferred login requires display off and explicit choices")
+        if "login" in data and (not data.get("licensed") or not valid_login(data["login"])):
+            raise web.HTTPBadRequest(text="Invalid login options")
         if self.current:
             raise web.HTTPConflict(text="Station busy")
         self.current = Lease(self, data)
         return web.json_response(self.current.snapshot(), status=202,
                                  headers={"Location": "/v1/sessions/" + self.current.id})
+
+    async def login(self, request):
+        try:
+            data = await request.json()
+        except ValueError:
+            raise web.HTTPBadRequest()
+        if not isinstance(data, dict) or set(data) != {"login"} or not valid_login(data["login"]):
+            raise web.HTTPBadRequest()
+        lease = self.lookup(request)
+        if (not lease.login_ready or lease.login_event.is_set() or lease.stop.is_set()
+                or asyncio.get_running_loop().time() >= lease.deadline):
+            raise web.HTTPConflict(text="Login unavailable")
+        lease.options["login"] = data["login"]
+        lease.login_ready = False
+        lease.login_event.set()
+        return web.Response(status=202)
 
     def lookup(self, request):
         lease = self.current
@@ -222,7 +265,10 @@ class Station:
                 data = await request.json()
             except ValueError:
                 raise web.HTTPBadRequest()
-            if not isinstance(data, dict) or set(data) != {"action"} or not isinstance(data["action"], str):
+            auto = (request.path.endswith("/onboarding") and isinstance(data, dict)
+                    and set(data) == {"next"} and data["next"] in ("dmr", "echolink"))
+            if not auto and (not isinstance(data, dict) or set(data) != {"action"}
+                             or not isinstance(data["action"], str)):
                 raise web.HTTPBadRequest()
         elif hangup:
             try:
@@ -276,6 +322,9 @@ class Station:
                             clip[:] = bytes(len(clip))
                             if lease.mic_progress["phase"] in ("uploading", "checking", "warming", "playing", "confirming_retry"):
                                 lease.mic_progress["phase"] = "interrupted"
+                    if onboarding and auto:
+                        result = await discovery.next_setup(data["next"], lease.attempted_steps)
+                        return web.json_response(result, status=202 if "attempted" in result else 200)
                     if onboarding:
                         navigation = (data["action"] == "open_master_picker" or
                                       data["action"].startswith(("provider:", "network:")))
@@ -395,6 +444,7 @@ def build(token, socket=SOCKET, ttl=60, *, worker=None, serve_worker=False, dmr=
     app.router.add_get(path + "/screen", station.radio_request, allow_head=False)
     for action in ("mic-test", "connect", "disconnect", "hangup", "onboarding", "navigation"):
         app.router.add_post(path + "/" + action, station.radio_request)
+    app.router.add_post(path + "/login", station.login)
     app.router.add_post(path + "/heartbeat", station.heartbeat)
     app.router.add_get(path + "/{kind:events|control|media|audio|ptt}", station.channel)
     return app

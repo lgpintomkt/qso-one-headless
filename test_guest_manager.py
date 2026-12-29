@@ -131,6 +131,15 @@ class TestStandby(unittest.TestCase):
         self.server.service_actions()
         self.assertEqual(self.server.standby, "two")
 
+    def test_single_use_does_not_replace_guest_after_test(self):
+        self.server.single_use = True
+        self.prepare()
+        self.lease()
+        self.server.service_actions()
+        self.assertIsNone(self.server.standby)
+        self.launch.assert_called_once()
+        self.assertFalse(self.server.prewarm)
+
     def test_in_progress_boot_is_adopted(self):
         self.server.service_actions()
         self.lease()

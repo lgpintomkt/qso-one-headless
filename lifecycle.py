@@ -4,6 +4,7 @@ from contextlib import AsyncExitStack
 import json
 import os
 import sys
+import time
 
 from aiohttp import ClientResponseError
 from check_station import overview, require, CheckFailure
@@ -84,27 +85,56 @@ async def end_call(session, group, emit):
     emit("Hangup verified", provider="on")
 
 
+STARTED = time.monotonic()
+
+
 def report(stage, **fields):
-    print(json.dumps({"stage": stage, **fields}), flush=True)
+    print(json.dumps({"stage": stage, "elapsed_s": round(time.monotonic()-STARTED, 2),
+                      **fields}), flush=True)
 
 
-async def exercise(base, token, *, login, licensed, private, recording, group=268401, emit=report):
+def read_input(private):
+    config = json.loads(sys.stdin.buffer.readline(2048))
+    require(config.get("licensed") is True and config.get("private") is private,
+            "Setup choices changed")
+    return config["login"], lambda: bytearray(sys.stdin.buffer.read(320001))
+
+
+def check_clip(recording):
+    require(len(recording) == 320000 and any(23 <= b <= 233 for b in recording),
+            "Expected 40 seconds of Relay microphone input")
+
+
+
+async def exercise(base, token, *, login, licensed, private, recording, group=268401, emit=report, input_reader=None):
     """The caller supplies a mutable buffer and grants exclusive use of it."""
     require(isinstance(recording, bytearray), "Expected a mutable recording")
     try:
         require(licensed is True and type(private) is bool, "Explicit account choices required")
         require(type(group) is int and 1 <= group <= 16777215, "Invalid group")
-        require(len(recording) == 320000 and any(23 <= b <= 233 for b in recording),
-                "Expected 40 seconds of Relay microphone input")
+        if input_reader is None:
+            check_clip(recording)
         caps = await overview(base, token)
         require(not caps["busy"] and caps["bridge_online"] and caps["manager_socket"],
                 "Station unavailable")
         require(all(caps.get(key) for key in ("experimental_dmr", "experimental_ptt", "microphone_test")),
                 "Missing station capabilities")
         emit("Starting display-off session", version=caps["version"])
+        options = dict(defer_login=True) if input_reader else dict(login=login)
         async with station(base, token, display="off", audio="relay", ptt=True,
-                           licensed=licensed, private=private, login=login) as session:
+                           licensed=licensed, private=private, **options) as session:
+            if input_reader:
+                await session.wait_login()
+                emit("Login form ready")
+                login, read_clip = await asyncio.to_thread(input_reader, private)
+                emit("Submitting login")
+                await session.login(login)
+                del login
+                recording = await asyncio.to_thread(read_clip)
+                check_clip(recording)
+                emit("Recording received")
             status = await session.ready()
+            emit("Sign-in form closed", timings=status.get("timings", {}))
             require(status["display"] == "off", "Unexpected display")
             async with asyncio.timeout(60):
                 while not status["audio_ready"]:
@@ -114,7 +144,7 @@ async def exercise(base, token, *, login, licensed, private, recording, group=26
             emit("Station ready, running onboarding")
             try:
                 setup = await session.finish_setup(
-                    recording=recording, on_mic=lambda result: emit("Calibration", **result))
+                    recording=recording, fast=True, on_mic=lambda result: emit("Calibration", **result))
             finally:
                 recording[:] = bytes(len(recording))
             emit("Setup observation", **setup)
@@ -149,7 +179,7 @@ def cause(error):
     if isinstance(error, ClientResponseError):
         action = error.request_info.url.path.rsplit("/", 1)[-1]
         suffix = " at " + action if action in {
-            "sessions", "connect", "state", "ptt", "screen", "mic-test", "onboarding", "hangup", "audio"
+            "sessions", "login", "connect", "state", "ptt", "screen", "mic-test", "onboarding", "hangup", "audio"
         } else ""
         if action == "mic-test" and error.status == 409 and error.headers:
             reason = error.headers.get("X-Mic-Conflict")
@@ -166,10 +196,18 @@ def cause(error):
 if __name__ == "__main__":
     try:
         require(not sys.stdin.isatty(), "Use the WSL launcher")
-        config = json.loads(sys.stdin.buffer.readline(2048))
-        clip = bytearray(sys.stdin.buffer.read(320001))
-        asyncio.run(exercise("http://127.0.0.1:8787", os.environ["HEADLESS_TOKEN"],
-                             recording=clip, emit=report, **config))
+        base = "http://127.0.0.1:8787"
+        token = os.environ["HEADLESS_TOKEN"]
+        if sys.argv[1:] == ["--prepare"]:
+            require(os.getenv("HEADLESS_PRIVATE") in ("0", "1") and
+                    os.getenv("HEADLESS_LICENSED") == "1", "Explicit choices required")
+            asyncio.run(exercise(base, token, login=None, recording=bytearray(), licensed=True,
+                                 private=os.environ["HEADLESS_PRIVATE"] == "1", input_reader=read_input))
+        else:
+            require(not sys.argv[1:], "Invalid mode")
+            config = json.loads(sys.stdin.buffer.readline(2048))
+            clip = bytearray(sys.stdin.buffer.read(320001))
+            asyncio.run(exercise(base, token, recording=clip, emit=report, **config))
     except Exception as exc:
         report("Stopped", reason=cause(exc))
         sys.exit(1)

@@ -63,14 +63,16 @@ if __name__ == "__main__":
     login = [getpass.getpass("QSO One email (hidden): "), getpass.getpass("Password (hidden): ")]
     if not all(s.isascii() and s.isprintable() and 0 < len(s) <= 128 for s in login):
         sys.exit("Expected 1 to 128 printable ASCII characters per field.")
-    input_prompt = "Press Enter to start microphone capture. "
+    input_prompt = "Press Enter to authorize sign-in and start microphone capture. "
     print(input_prompt, file=sys.stderr, end="", flush=True)
     input()
     clip = bytearray()
     try:
-        capture(clip)
         config = dict(login=login, licensed=True, private=sys.argv[1] == "1")
         sys.stdout.buffer.write(json.dumps(config).encode() + b"\n")
+        sys.stdout.buffer.flush()
+        del config, login
+        capture(clip)
         sys.stdout.buffer.write(clip)
     finally:
         clip[:] = bytes(len(clip))

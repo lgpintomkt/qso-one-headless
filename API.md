@@ -627,3 +627,47 @@ green progress was seen at the sampled times. androidRecorder reports
 the last recognized state or unknown. An unsilenced recorder does not prove
 that samples have reached the application. Neither observation authorizes
 an input action. The service defaults to probe off.
+
+### Prewarming and login latency (0.6.0)
+
+Set HEADLESS_PREWARM=1 in the host manager environment to keep one clean
+Android instance on standby. The manager adopts in-progress boots and
+revalidates completed ones. A guest that received a lease is discarded
+on release. Its replacement boots in the background. Standby uses VM
+resources even when idle. HEADLESS_PREWARM=once stops replenishment after
+the first lease and is intended for the one-session WSL benchmark.
+The default remains cold startup.
+
+Use deferred sign-in to overlap operator input with Android preparation.
+After the operator confirms licence and diagnostics choices, allocate an
+exclusive session with display off and defer_login true. Do not send login
+at creation. Keep heartbeats running. The session remains starting while
+login_ready is true. POST /v1/sessions/{id}/login with the usual login array
+in a JSON object within 300 seconds. A 202 acknowledges submission only.
+An early or duplicate request gets 409. Never automatically resubmit.
+The server verifies the form and focus again before typing. No credentials
+are supplied to the idle manager.
+
+```python
+async with station(base, token, licensed=licensed, private=private,
+                   display="off", audio="relay", defer_login=True) as session:
+    await session.wait_login()
+    await session.login([email, password])
+    status = await session.ready()
+    # Wait for audio_ready and finish setup within this same lease.
+```
+
+With HEADLESS_SETUP=1 and microphone permission enabled, call
+session.finish_setup(recording=clip, fast=True) after the bridge is ready.
+POST /onboarding with {"next":"dmr"} or {"next":"echolink"} makes one
+fresh screen inspection under the station guard and applies at most one
+known setup action. It returns 202 for a tap or 200 for a stopping point.
+It cannot skip microphone calibration, submit credentials, accept licence
+terms, set diagnostics, connect a group or trigger PTT. The action-based
+onboarding endpoint remains available. Do not retry an uncertain POST.
+
+Session timings are cumulative seconds from allocation. guest_s marks
+handoff, form_s the verified sign-in screen, submit_s the start of sign-in
+automation and ready_s the end of preparation. Subtract submit_s from
+ready_s to measure sign-in automation. The CLI reports elapsed_s separately
+from runner startup. That clock excludes image builds and prior standby time.

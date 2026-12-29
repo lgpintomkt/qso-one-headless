@@ -320,7 +320,27 @@ def classify(controls):
 
 async def advance(action, attempted):
     """Re-read before acting. A failed or delayed transition must never replay a tap."""
-    result = await inspect_screen()
+    return await apply_step(await inspect_screen(), action, attempted)
+
+
+async def next_setup(network, attempted):
+    """One fresh inspection under the station guard. No saved coordinates."""
+    report = await inspect_screen()
+    name = report["screen"]
+    action = {"welcome": "get_started", "update": "defer_update",
+              "microphone_complete": "finish_mic_test",
+              "initial_network_picker": "select:" + network,
+              "network_registration": "defer_registration",
+              "hardware_ptt_tip": "continue_ptt_tip", "screen_tour": "skip_tour"}.get(name)
+    if action and action in report["actions"] and name not in attempted:
+        result = await apply_step(report, action, attempted)
+        if result:
+            return result
+    return dict(screen=name, permission=report.get("permission"), application=report["application"],
+                actions=[], already_attempted=name in attempted)
+
+
+async def apply_step(result, action, attempted):
     screen, actions = classify(result["controls"])
     if (result["application"] != "qso_one" or action not in actions
             or screen in attempted or result["screen"] != screen):

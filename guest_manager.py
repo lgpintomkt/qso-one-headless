@@ -97,6 +97,7 @@ class GuestServer(socketserver.UnixStreamServer):
     """The synchronous server runs idle work and leases on the same thread."""
 
     prewarm = False
+    single_use = False
     standby = None
     prepared = False
     retry_at = 0
@@ -164,6 +165,8 @@ class Lease(socketserver.BaseRequestHandler):
         try:
             apk = getattr(self.server, "apk", None)
             standby = self.server.take_standby() if getattr(self.server, "prewarm", False) else None
+            if getattr(self.server, "single_use", False):
+                self.server.prewarm = False
             if standby:
                 cid, prepared = standby
                 if prepared:
@@ -227,7 +230,8 @@ if __name__ == "__main__":
             server.apk = str(path)
         server.image = image
         server.device = os.environ.get("CVD_ID", "cvd_1-1-1")
-        server.prewarm = os.getenv("HEADLESS_PREWARM") == "1"
+        server.single_use = os.getenv("HEADLESS_PREWARM") == "once"
+        server.prewarm = server.single_use or os.getenv("HEADLESS_PREWARM") == "1"
         signal.signal(signal.SIGTERM, terminate)
         try:
             server.serve_forever()

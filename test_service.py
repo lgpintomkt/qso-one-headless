@@ -13,6 +13,48 @@ AUTH = {"Authorization": "Bearer " + TOKEN}
 
 
 class StationTest(unittest.IsolatedAsyncioTestCase):
+    async def test_deferred_login(self):
+        self.boot.clear()
+        form = self.enterContext(patch("android.login_screen", return_value=True))
+        self.enterContext(patch("android.verify_focus"))
+        sign = self.enterContext(patch("android.sign_in"))
+        options = dict(display="off", licensed=True, private=True, defer_login=True)
+        for override in (dict(licensed=False), dict(login=["u","p"]), dict(display="png"),
+                         dict(private=None), dict(defer_login=1)):
+            response = await self.client.post("/v1/sessions", headers=AUTH, json=options | override)
+            self.assertEqual(response.status, 400)
+        await self.create(**options)
+        async def submit():
+            return await self.client.post(self.path + "/login", headers=AUTH, json={"login":["u","p"]})
+        self.assertEqual((await submit()).status, 409)
+        self.boot.set()
+        async with asyncio.timeout(1):
+            while not (await (await self.client.get(self.path, headers=AUTH)).json())["login_ready"]:
+                await asyncio.sleep(.01)
+        form.assert_awaited_once()
+        sign.assert_not_awaited()
+        self.assertEqual((await submit()).status, 202)
+        self.assertEqual((await submit()).status, 409)
+        await self.wait()
+        sign.assert_awaited_once()
+
+    async def test_fast_setup_one_inspection(self):
+        await self.create()
+        await self.wait()
+        xml = """<hierarchy><node package="com.qsoone.qso_one" class="android.view.View"
+          content-desc="Hardware PTT button users"><node package="com.qsoone.qso_one"
+          class="android.widget.Button" enabled="true" clickable="true" content-desc="Continue"
+          bounds="[56,1103][664,1194]"/></node></hierarchy>"""
+        with patch("android.verify_focus"), patch("android.form_xml", return_value=xml) as read, \
+                patch("android.shell") as shell:
+            for status in (202, 200):
+                r = await self.client.post(self.path + "/onboarding", headers=AUTH, json={"next":"dmr"})
+                self.assertEqual(r.status, status)
+                if status == 202:
+                    self.assertEqual(read.await_count, 1)
+            shell.assert_awaited_once()
+            self.assertEqual(read.await_count, 2)
+
     async def test_mic_conflict_diagnostics(self):
         import lifecycle
         from client import Session
@@ -28,7 +70,7 @@ class StationTest(unittest.IsolatedAsyncioTestCase):
                                  "HTTP 409 at mic-test screen_changed frames=0")
                 self.command.assert_not_awaited()
 
-    async def lifecycle_case(self, *, blocked=False, absent=False):
+    async def lifecycle_case(self, *, blocked=False, absent=False, deferred=False):
         import lifecycle
         import radio
         from test_mic_test import page
@@ -65,9 +107,13 @@ class StationTest(unittest.IsolatedAsyncioTestCase):
         clip = bytearray([40])*320000
         task = asyncio.create_task(peer())
         try:
+            reader = None
+            if deferred:
+                self.enterContext(patch("android.login_screen", return_value=True))
+                reader = lambda private: (["email", "password"], lambda: clip)
             run = lifecycle.exercise(str(self.client.make_url("/")).rstrip("/"), TOKEN,
                                      login=["email", "password"], licensed=True, private=True,
-                                     recording=clip, emit=lambda stage, **kw: stages.append(stage))
+                                     recording=clip, input_reader=reader, emit=lambda stage, **kw: stages.append(stage))
             if absent or blocked:
                 with self.assertRaises(ExceptionGroup) as error:
                     await run
@@ -87,6 +133,9 @@ class StationTest(unittest.IsolatedAsyncioTestCase):
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+
+    async def test_warm_lifecycle(self):
+        await self.lifecycle_case(deferred=True)
 
     async def test_lifecycle(self):
         await self.lifecycle_case()

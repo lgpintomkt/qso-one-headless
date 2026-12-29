@@ -78,3 +78,10 @@ See [client.py](client.py) for the async client and
 ## License
 
 [AGPL-3.0-only](LICENSE). See [NOTICE](NOTICE) for HAMNET Relay attribution.
+
+## Faster startup
+
+For a dedicated station, export HEADLESS_PREWARM=1 and include
+HEADLESS_PREWARM in the manager's sudo environment allowlist. This keeps
+one disposable VM warm between sessions. For the API sequence and latency
+measurements see [prewarming and deferred login](API.md#prewarming-and-login-latency-060).
