@@ -357,3 +357,12 @@ class StationTest(unittest.IsolatedAsyncioTestCase):
             await check_station.check(str(self.client.make_url("/")), TOKEN, "display", "png")
         self.assertEqual(check_station.error_text(error.exception), "Invalid display frame")
         await asyncio.wait_for(self.closed.wait(), 1)
+
+    async def test_permission_dialog_is_reported_without_window_title(self):
+        await self.create()
+        await self.wait()
+        focus = "mCurrentFocus=Window{u0 com.android.permissioncontroller/private}"
+        with patch("android.shell", return_value=focus):
+            response = await self.client.get(self.path + "/state", headers=AUTH)
+            self.assertEqual(response.status, 503)
+            self.assertEqual(await response.json(), {"error": "permission_prompt"})

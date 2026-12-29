@@ -82,12 +82,23 @@ async def check(base, token, mode, profile):
     async with station(base, token, **options) as session:
         await session.ready()
         result["startup_seconds"] = round(time.monotonic() - before, 2)
-        try:
-            result["screen"] = (await session.state())["screen"]
-        except ClientResponseError as error:
-            if error.status not in (503, 504):
-                raise
-            result["screen"] = "unavailable"
+        for attempt in range(3):
+            async with session.http.get(session.url + "/state", timeout=20,
+                                        raise_for_status=False) as response:
+                if response.status == 200:
+                    result["screen"] = (await response.json())["screen"]
+                    break
+                if response.status not in (503, 504):
+                    response.raise_for_status()
+                    raise CheckFailure("Unexpected state response")
+                reason = (await response.json()).get("error")
+                if reason not in ("no_focus", "permission_prompt", "system_ui", "other_window",
+                                  "screen_unavailable", "timeout"):
+                    reason = "unknown"
+                result.setdefault("screen_errors", []).append(reason)
+                result["screen"] = "unavailable"
+            if attempt < 2:
+                await asyncio.sleep(1)
         if audio:
             await listen(session, result, profile)
         else:

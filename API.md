@@ -135,8 +135,10 @@ to a trusted HTTPS base URL. A nonzero exit indicates a failed check.
 
 Media checks also report screen recognition and check the API is idle
 after lease release. A missing worker blocks audio and JPEG sessions.
-Screen unavailable means the app focus or the UI dump could not be
-verified. Unknown means the adapter has no match. Neither result prevents
+The probe retries HTTP 503/504 screen reads twice and reports
+screen_errors as fixed categories. A permission_prompt, system_ui,
+no_focus or other_window result indicates that QSO One did not have
+verified focus. No screen content is logged. Unknown means the adapter has no match. Neither result prevents
 display or audio testing. These checks do not prove audibility, microphone
 routing, radio connectivity or physical container deletion.
 

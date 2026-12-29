@@ -216,10 +216,21 @@ async def login_screen():
     return login_form(await form_xml())
 
 
+class FocusLost(Problem):
+    """Report only a fixed category. Never return window titles."""
+
+
 async def verify_focus():
     focus = await shell("dumpsys window | grep mCurrentFocus", 3)
     if not re.search(r"\s" + re.escape(PKG) + "/", focus):
-        raise Problem("App lost focus")
+        category = "other_window"
+        if not focus.strip() or "mCurrentFocus=null" in focus:
+            category = "no_focus"
+        elif "permissioncontroller" in focus:
+            category = "permission_prompt"
+        elif "com.android.systemui" in focus:
+            category = "system_ui"
+        raise FocusLost(category)
 
 
 async def sign_in(load, keyboard, notify):

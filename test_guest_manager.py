@@ -1,4 +1,6 @@
 import socket
+import subprocess
+import signal
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -165,3 +167,40 @@ class TestStandby(unittest.TestCase):
         self.assertIsNone(self.server.standby)
         self.assertEqual(self.discard.call_count, 2)
         self.ready.assert_not_called()
+
+class RemovalTest(unittest.TestCase):
+    def test_existing_removal_waits_without_second_delete(self):
+        exc = subprocess.CalledProcessError(1, "docker", stderr="removal already in progress")
+        with (patch.object(manager, "guest_id", side_effect=["old", "old", "old", ""]),
+              patch.object(manager, "run", side_effect=exc) as run,
+              patch.object(manager.time, "sleep") as pause):
+            manager.discard()
+            run.assert_called_once_with("rm", "-fv", "old", timeout=60)
+            pause.assert_called_once_with(1)
+
+    def test_removal_wait_is_bounded(self):
+        with (patch.object(manager, "guest_id", return_value="old"),
+              patch.object(manager, "run", side_effect=subprocess.TimeoutExpired("docker", 60)),
+              patch.object(manager.time, "monotonic", side_effect=[0, 61]),
+              self.assertRaises(TimeoutError)):
+            manager.discard()
+
+    def test_removal_permission_failure_is_reported(self):
+        exc = subprocess.CalledProcessError(1, "docker", stderr="permission denied")
+        with (patch.object(manager, "guest_id", return_value="old"),
+              patch.object(manager, "run", side_effect=exc),
+              self.assertRaises(subprocess.CalledProcessError)):
+            manager.discard()
+
+    def test_shutdown_deferred_until_removal_finishes(self):
+        calls = []
+        def remove(*args, **kwargs):
+            signal.raise_signal(signal.SIGTERM)
+            calls.append("removed")
+        original = signal.signal(signal.SIGTERM, lambda *_: calls.append("terminated"))
+        try:
+            with patch.object(manager, "guest_id", return_value="old"), patch.object(manager, "run", remove):
+                manager.discard()
+        finally:
+            signal.signal(signal.SIGTERM, original)
+        self.assertEqual(calls, ["removed", "terminated"])

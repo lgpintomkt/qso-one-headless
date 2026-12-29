@@ -23,16 +23,40 @@ SERIAL = "127.0.0.1:6520"
 def run(*args, timeout=30):
     return subprocess.run(
         ["docker", *args], check=True, timeout=timeout,
-        stdout=subprocess.PIPE, text=True,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE if args[0] == "rm" else None, text=True,
     ).stdout.strip()
 
 
+def guest_id():
+    return run("ps", "-aq", "--no-trunc", "--filter", "label=" + LABEL,
+               "--filter", f"name=^/{NAME}$", timeout=5)
+
+
 def discard():
-    # Never delete the operator's legacy container or an unrelated name collision.
-    ids = run("ps", "-aq", "--no-trunc", "--filter", "label=" + LABEL,
-              "--filter", f"name=^/{NAME}$")
-    if ids:
-        run("rm", "-fv", ids)
+    # A supervisor can request shutdown just as the client drops its lease.
+    # Defer termination until the synchronous docker rm has finished.
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM, signal.SIGINT})
+    try:
+        cid = guest_id()
+        if not cid:
+            return
+        try:
+            run("rm", "-fv", cid, timeout=60)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+            # An earlier manager may already have handed removal to Docker.
+            # Poll the original ID only. Never remove a replacement by name.
+            if guest_id() != cid:
+                return
+            if (isinstance(exc, subprocess.CalledProcessError)
+                    and "already in progress" not in (exc.stderr or "")):
+                raise
+            deadline = time.monotonic() + 60
+            while guest_id() == cid:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("Guest removal did not finish within 60 seconds") from exc
+                time.sleep(1)
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
 
 
 def launch(image, apk=None):
@@ -208,5 +232,9 @@ if __name__ == "__main__":
         try:
             server.serve_forever()
         finally:
-            discard()
-            SOCKET.unlink(missing_ok=True)
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            signal.signal(signal.SIGINT, signal.SIG_IGN)
+            try:
+                discard()
+            finally:
+                SOCKET.unlink(missing_ok=True)

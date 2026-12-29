@@ -13,7 +13,7 @@ import transport
 import radio
 
 SOCKET = "/run/qso-one-headless/guest.sock"
-VERSION = "0.3.1"
+VERSION = "0.3.2"
 BOOT_SECONDS = int(os.getenv("HEADLESS_BOOT_SECONDS", "360"))
 if not 60 <= BOOT_SECONDS <= 900:
     raise ValueError("HEADLESS_BOOT_SECONDS must be between 60 and 900")
@@ -224,6 +224,8 @@ class Station:
             return web.json_response({"error": str(exc)}, status=409)
         except (radio.Unconfirmed, TimeoutError):
             return web.json_response({"error": "unconfirmed" if change else "timeout"}, status=504)
+        except android.FocusLost as exc:
+            return web.json_response({"error": str(exc)}, status=503)
         except (android.Problem, OSError, asyncio.IncompleteReadError):
             return web.json_response({"error": "screen_unavailable"}, status=503)
         finally:
