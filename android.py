@@ -102,7 +102,7 @@ def next_step(xml, licensed=False, private=None):
             return name.lower(), ((x + r) // 2, (y + b) // 2)
 
 
-async def prepare(notify, *, licensed=False, private=None):
+async def prepare(notify, *, licensed=False, private=None, attempted=None):
     await notify("Checking Android")
     try:
         for _ in range(10):
@@ -134,10 +134,11 @@ async def prepare(notify, *, licensed=False, private=None):
         raise Problem(
             "ADB is unavailable. Run the ADB reconnect command in the guide."
         ) from None
-    if os.getenv("RELAY_DIALOG_PROBE") == "1":
+    if os.getenv("RELAY_DIALOG_PROBE") == "1" and os.getenv("HEADLESS_SETUP") != "1":
         return notifications  # Leave onboarding to the operator during a diagnostic session.
     await notify("Preparing your screen")
-    deadline = a.get_running_loop().time() + 26
+    guided = os.getenv("HEADLESS_SETUP") == "1"
+    deadline = a.get_running_loop().time() + (48 if guided else 26)
     seen = set()
     retries = 2
     for _ in range(8):
@@ -150,13 +151,13 @@ async def prepare(notify, *, licensed=False, private=None):
 f=$(mktemp /data/local/tmp/relay.XXXXXX) || exit 1
 trap 'rm -f "$f"' EXIT
 uiautomator dump "$f" >/dev/null 2>&1 && cat "$f" """,
-                6,
+                12 if guided else 6,
             )
             step = next_step(xml, licensed, private)
             if not step or step[0] in seen:
                 # A previous screen may still be visible during a transition.
                 # Never tap it twice or poll an editable form.
-                if (licensed and retries and "EditText" not in xml
+                if (retries and "EditText" not in xml
                         and (step or "<hierarchy" not in xml or "<node" not in xml)):
                     retries -= 1
                     continue
@@ -166,6 +167,8 @@ uiautomator dump "$f" >/dev/null 2>&1 && cat "$f" """,
             focus = await shell("dumpsys window | grep mCurrentFocus", 3)
             if not re.search(r"\s" + re.escape(PKG) + "/", focus):
                 break
+            if attempted is not None and name in ("later", "get started"):
+                attempted.add("update" if name == "later" else "welcome")
             if name == "yes, i'm licensed":
                 await notify("Confirming your licence in QSO One")
             elif name == "exclude callsign":

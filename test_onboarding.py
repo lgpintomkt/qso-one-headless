@@ -19,7 +19,7 @@ class NotificationTests(unittest.IsolatedAsyncioTestCase):
                 return grant_reply
             return ""
 
-        with (patch.dict(os.environ, {"HEADLESS_NOTIFICATIONS": setting,
+        with (patch.dict(os.environ, {"HEADLESS_NOTIFICATIONS": setting, "HEADLESS_SETUP": "0",
                                      "RELAY_DIALOG_PROBE": "1"}),
               patch.object(android, "shell", shell)):
             result = await android.prepare(AsyncMock())
@@ -42,3 +42,60 @@ class NotificationTests(unittest.IsolatedAsyncioTestCase):
             result, changes = await self.simulate("1", response)
             self.assertEqual(result, "unconfirmed")
             self.assertEqual(len(changes), 1)
+
+class GuidedSetup(unittest.IsolatedAsyncioTestCase):
+    async def test_guided_probe_advances_once(self):
+        welcome = """<hierarchy><node package="com.qsoone.qso_one" class="android.view.View"
+        content-desc="QSO One"/><node package="com.qsoone.qso_one" class="android.view.View"
+        content-desc="Amateur radio, reimagined."/><node package="com.qsoone.qso_one"
+        class="android.widget.Button" enabled="true" clickable="true"
+        bounds="[0,0][40,40]" content-desc="Get Started"/></hierarchy>"""
+        async def fake(command, *args):
+            if command == "getprop sys.boot_completed":
+                return "1"
+            if "uiautomator" in command:
+                return welcome
+            if "mCurrentFocus" in command:
+                return " " + android.PKG + "/.MainActivity"
+            return ""
+        seen = set()
+        with (patch.dict(os.environ, RELAY_DIALOG_PROBE="1", HEADLESS_SETUP="1",
+                         HEADLESS_NOTIFICATIONS="0"),
+              patch("android.a.sleep", new_callable=AsyncMock),
+              patch("android.shell", side_effect=fake) as shell):
+            await android.prepare(AsyncMock(), attempted=seen)
+        self.assertEqual(seen, {"welcome"})
+        self.assertEqual([x.args[0] for x in shell.await_args_list if x.args[0].startswith("input tap")],
+                         ["input tap 20 20"])
+
+    async def test_setup_stops_at_decisions(self):
+        from aiohttp import web, ClientSession
+        from aiohttp.test_utils import TestServer
+        from client import Session
+        reports = [
+            ("welcome", ["get_started"]), ("licence", []), ("diagnostics", []),
+            ("login", []), ("permission_prompt", []),
+            ("microphone_setup", ["skip_mic_test"]),
+            ("initial_network_picker", ["select:dmr", "select:echolink"]),
+            ("network_registration", ["defer_registration"]),
+            ("hardware_ptt_tip", ["continue_ptt_tip"]),
+            ("screen_tour", ["skip_tour"]), ("unknown", ["skip_tour"]),
+        ]
+        steps = []
+        async def screen(request):
+            name, actions = reports.pop(0)
+            return web.json_response(dict(screen=name, actions=actions,
+                                          application="permission_controller" if name == "permission_prompt"
+                                          else "qso_one"))
+        async def advance(request):
+            steps.append((await request.json())["action"])
+            return web.json_response({}, status=202)
+        app = web.Application()
+        app.router.add_get("/screen", screen)
+        app.router.add_post("/onboarding", advance)
+        async with TestServer(app) as server, ClientSession(raise_for_status=True) as http:
+            session = Session(http, str(server.make_url("/")).rstrip("/"))
+            for name in ("licence", "diagnostics", "login", "permission_prompt", "unknown"):
+                self.assertEqual((await session.finish_setup())["screen"], name)
+        self.assertEqual(steps, ["get_started", "skip_mic_test", "select:dmr",
+                                 "defer_registration", "continue_ptt_tip", "skip_tour"])

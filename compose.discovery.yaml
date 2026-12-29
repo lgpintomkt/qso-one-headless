@@ -1,6 +1,7 @@
 services:
   backend:
     environment:
+      HEADLESS_SETUP: "${HEADLESS_SETUP:-0}"
       HEADLESS_HANGUP: "1"
       RELAY_DIALOG_PROBE: "1"
     ports:

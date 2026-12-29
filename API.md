@@ -235,7 +235,7 @@ sets network. Neither field proves a connection. Use /state for radio state.
 For local discovery use `docker compose -f compose.yaml -f compose.discovery.yaml`
 for both startup and teardown with the normal guest manager running. Execute
 `docker compose exec -T backend python -u -B console.py` after startup.
-The override skips onboarding taps. Leave HEADLESS_NOTIFICATIONS=0 to inspect
+By default the override skips onboarding taps. Leave HEADLESS_NOTIFICATIONS=0 to inspect
 the initial prompt. Open the private link locally and never share it. The
 console defaults to PNG control only. To enable receive audio at startup, run
 `docker compose exec -T -e HEADLESS_RX=1 backend python -u -B console.py`
@@ -454,3 +454,28 @@ TX. Cancel or wait for expiry for a non-transmitting check. **Hold to
 transmit** is a live action. Playback mutes on press. Select Listen again
 after release. Browser microphone permission and Android microphone
 permission are separate.
+
+## Guided Discovery startup (0.5.4)
+
+Set HEADLESS_SETUP=1 in the Discovery Compose environment to run the
+normal Android startup steps. The operator console accepts HEADLESS_LICENSED=1
+only after licence confirmation and HEADLESS_PRIVATE=1 to exclude identity
+from diagnostics (0 includes it). Omit either to answer in Android.
+HEADLESS_NOTIFICATIONS=1 opts into the existing guest notification grant.
+HEADLESS_SIGN_IN=1 uses an interactive terminal for hidden credential input
+and the existing session login API. Leave it unset for manual sign-in.
+Automated sign-in requires the exact supported login screen. Unexpected
+prompts before login can end the session.
+
+After startup the console calls Python Session.finish_setup(network="dmr").
+The helper uses GET /screen and POST /onboarding. It defers updates, advances
+welcome, skips the failed microphone test when offered, selects the requested
+initial network (DMR or EchoLink), defers registration, acknowledges the PTT
+tip and skips the introductory tour. Selecting a network may use saved login
+details. The helper stops at manual decisions, login, permission requests
+and unknown screens. Use Resume setup after handling a prompt. Inspect the
+screen before resuming after any error. No talkgroup is joined by this helper.
+
+Prepare mic checks /state before requesting browser microphone access. The
+PTT socket independently rechecks the Android panel. Android microphone
+permission and browser permission remain separate operator decisions.

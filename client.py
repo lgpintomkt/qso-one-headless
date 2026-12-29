@@ -20,6 +20,32 @@ class Session:
         async with self.http.get(self.url + "/state", timeout=27) as response:
             return await response.json()
 
+    async def finish_setup(self, network="dmr"):
+        """Drive only the known setup pages. Return at any operator decision."""
+        if network not in ("dmr", "echolink"):
+            raise ValueError("Unsupported initial network")
+        steps = {"welcome": "get_started", "update": "defer_update",
+                 "microphone_setup": "skip_mic_test",
+                 "initial_network_picker": "select:" + network,
+                 "network_registration": "defer_registration",
+                 "hardware_ptt_tip": "continue_ptt_tip", "screen_tour": "skip_tour"}
+        sent = []
+        for _ in range(len(steps) + 1):
+            async with self.http.get(self.url + "/screen", timeout=27) as response:
+                report = await response.json()
+            screen = report["screen"]
+            step = steps.get(screen)
+            if (not step or step in sent or step not in report["actions"]
+                    or report["application"] != "qso_one"):
+                return dict(screen=screen, permission=report.get("permission"), attempted=sent)
+            async with self.http.post(self.url + "/onboarding", json={"action": step},
+                                      timeout=30, allow_redirects=False) as response:
+                if response.status != 202:
+                    raise RuntimeError("Setup step unconfirmed")
+            sent.append(step)
+            await asyncio.sleep(.8)
+        raise RuntimeError("Setup incomplete")
+
     async def connect_dmr(self, talkgroup):
         data = {"network": "dmr", "server": "brandmeister", "talkgroup": talkgroup}
         async with self.http.post(self.url + "/connect", json=data, timeout=95,

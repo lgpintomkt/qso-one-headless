@@ -80,7 +80,7 @@ async function testListen(){
  }
  console.log('Relay packet framing, playback, mute and page exit checks passed');
 }
-testListen().then(testPress).catch(error=>{console.error(error);process.exitCode=1});
+testListen().then(testPress).then(testMicGuard).catch(error=>{console.error(error);process.exitCode=1});
 
 function testPress(){
  const vm=require('node:vm');
@@ -103,4 +103,25 @@ function testPress(){
   assert(stopped&&hold.disabled);
  }
  console.log('PTT pointer, blur and visibility release checks passed');
+}
+
+async function testMicGuard(){
+ let mic=0,state={screen:'welcome'};
+ context.AudioContext=class{
+  audioWorklet={addModule:async()=>{}};
+  async resume(){}
+  async close(){}
+ };
+ context.fetch=async()=>({ok:true,json:async()=>state});
+ context.navigator={mediaDevices:{async getUserMedia(){mic++;throw Error('test denial')}}};
+ elements.tg.value='268401';
+ await elements.prepare.onclick();
+ assert.equal(mic,0);
+ state={screen:'dmr_connected',talkgroup:9,call_type:'group',provider_status:'on',server:'brandmeister'};
+ await elements.prepare.onclick();
+ assert.equal(mic,0);
+ state.talkgroup=268401;
+ await elements.prepare.onclick();
+ assert.equal(mic,1);
+ console.log('Microphone preflight checks passed');
 }

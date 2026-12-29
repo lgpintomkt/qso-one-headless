@@ -40,6 +40,7 @@ class Console:
         self.rx = rx
         self.ptt = rx and os.getenv("HEADLESS_PTT") == "1"
         self.listeners = set()
+        self.setup_lock = asyncio.Lock()
 
     async def audio(self):
         # The lease owns the upstream socket. Browser refresh and mute must
@@ -147,10 +148,25 @@ class Console:
             return web.Response(body=self.image, content_type="image/png",
                                 headers={**headers, "X-Frame": str(self.serial)})
         self.last = time.monotonic()
+        if request.path == "/setup":
+            if self.setup_lock.locked():
+                raise web.HTTPConflict(text="Setup already running")
+            try:
+                async with self.setup_lock:
+                    return web.json_response(await self.session.finish_setup(), headers=headers)
+            except (ClientError, TimeoutError, RuntimeError):
+                raise web.HTTPConflict(text="Setup paused. Check Android before resuming.")
+        if request.path == "/state":
+            try:
+                return web.json_response(await self.session.state(), headers=headers)
+            except (ClientError, TimeoutError):
+                raise web.HTTPConflict(text="Cannot confirm a connected group. Check Android.")
         if request.path == "/end":
             self.end.set()
             return web.Response(text="Ended")
         # Keep draining control frames and heartbeat pings during ADB confirmation.
+        if self.setup_lock.locked() and request.path != "/screen":
+            raise web.HTTPConflict(text="Setup in progress. Wait for the terminal status.")
         if request.path == "/hangup":
             try:
                 data = await request.json()
@@ -205,9 +221,9 @@ class Console:
 
     def application(self):
         app = web.Application(client_max_size=4096)
-        for path in ("/", "/frame", "/screen", "/rx", "/codec.js", "/ptt"):
+        for path in ("/", "/frame", "/screen", "/state", "/rx", "/codec.js", "/ptt"):
             app.router.add_get(path, self.handle, allow_head=False)
-        for path in ("/input", "/end", "/hangup", "/onboarding", "/navigation"):
+        for path in ("/input", "/setup", "/end", "/hangup", "/onboarding", "/navigation"):
             app.router.add_post(path, self.handle)
         return app
 
@@ -218,12 +234,38 @@ async def run():
     options = {"audio": "relay"} if os.getenv("HEADLESS_RX") == "1" else {}
     if options and os.getenv("HEADLESS_PTT") == "1":
         options["ptt"] = True
+    guided = os.getenv("HEADLESS_SETUP") == "1"
+    if guided:
+        if os.getenv("HEADLESS_LICENSED") == "1":
+            options["licensed"] = True
+        if os.getenv("HEADLESS_PRIVATE") in ("0", "1"):
+            options["private"] = os.environ["HEADLESS_PRIVATE"] == "1"
+        if os.getenv("HEADLESS_SIGN_IN") == "1":
+            import getpass
+            import sys
+            if not (options.get("licensed") and sys.stdin.isatty()):
+                raise RuntimeError("Sign-in requires licence confirmation and a terminal")
+            options["login"] = [getpass.getpass("QSO One email (hidden): "),
+                                getpass.getpass("QSO One password: ")]
     async with station("http://127.0.0.1:8787", os.environ["HEADLESS_TOKEN"], display="png", **options) as session:
+        options.pop("login", None)
         await session.ready()
         async with session.channel("control") as ws:
             if not (await ws.receive_json(timeout=10)).get("ready"):
                 raise RuntimeError("Control unavailable")
-            console = Console(session, ws, rx=bool(options))
+            console = Console(session, ws, rx="audio" in options)
+            if guided:
+                async def initial_setup():
+                    try:
+                        result = await session.finish_setup()
+                        print("Setup paused at", result["permission"] or result["screen"], flush=True)
+                    except (ClientError, TimeoutError, RuntimeError):
+                        print("Inspect Android and use Resume setup.", flush=True)
+                # The control socket requires an active reader while setup runs.
+                async def guide():
+                    async with console.setup_lock:
+                        await initial_setup()
+                    await console.end.wait()
             runner = web.AppRunner(console.application(), access_log=None, shutdown_timeout=2, handler_cancellation=True)
             await runner.setup()
             try:
@@ -231,6 +273,8 @@ async def run():
                 print("Private link — open in Windows, do not share or log:")
                 print("http://" + HOST + "/#" + console.key, flush=True)
                 jobs = [console.frames(), console.end.wait()]
+                if guided:
+                    jobs.append(guide())
                 if console.rx:
                     jobs.append(console.audio())
                 await race(*jobs)

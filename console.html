@@ -26,7 +26,7 @@ pre{height:39vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;backgr
 <div><button id="back">Back</button><input id="entry" type="password" maxlength="128" autocomplete="off" placeholder="Text for focused field"><button id="send">Send text</button></div>
 <div style="margin-top:10px"><button id="up">↑ Scroll up</button><button id="down">↓ Scroll down</button></div>
 <p>Use the wheel over Android, the scroll buttons, or drag upward to see lower rows. Actions are real. Avoid PTT and connection buttons. Text supports printable ASCII.</p>
-<div><button id="inspect">Inspect screen</button><button id="png" disabled>Save private PNG</button></div>
+<div><button id="resume">Resume setup</button><button id="inspect">Inspect screen</button><button id="png" disabled>Save private PNG</button></div>
 <p id="status" role="status">Connecting…</p>
 <div id="steps"></div><h2>Last inspection</h2>
 <div><button id="json" disabled>Save JSON</button><button id="xml" disabled>Save XML</button></div>
@@ -126,12 +126,20 @@ $('prepare').onclick=async()=>{
  const t=tx={group};
  $('tg').disabled=true;
  $('prepare').textContent='Cancel';
- $('txstate').textContent='Requesting microphone access…';
+ $('txstate').textContent='Preparing audio…';
  try{
   t.ctx=new AudioContext();
   await t.ctx.resume();
   await t.ctx.audioWorklet.addModule('/codec.js');
   if(t!==tx)return;
+  $('txstate').textContent='Checking active group before microphone access…';
+  const state=await (await api('state')).json();
+  if(t!==tx)return;
+  if(state.screen!=='dmr_connected'||state.talkgroup!==group||state.call_type!=='group'||
+     state.provider_status!=='on'||state.server!=='brandmeister'){
+   finish(t,'Finish setup and connect to BrandMeister group '+group+' first.');return;
+  }
+  $('txstate').textContent='Requesting browser microphone access…';
   const stream=await navigator.mediaDevices.getUserMedia({audio:true});
   if(t!==tx){stream.getTracks().forEach(track=>track.stop());return}
   t.stream=stream;
@@ -252,6 +260,14 @@ $('send').onclick=()=>{
  const text=$('entry').value;
  if(!/^[ -~]{1,128}$/.test(text))return say('Enter 1–128 printable ASCII characters.');
  $('entry').value='';act({type:'keyboard',text});
+};
+$('resume').onclick=async()=>{
+ if(busy||ended||tx)return;
+ busy=true;say('Checking setup screens…');
+ try{
+  const result=await (await api('setup',{})).json();
+  say('Setup paused at '+(result.permission||result.screen)+'. Review Android before continuing.');
+ }catch(e){say(e.message)}finally{busy=false}
 };
 $('inspect').onclick=async()=>{
  if(busy||ended)return;
