@@ -14,18 +14,25 @@ PKG = "com.qsoone.qso_one"
 SERIAL = "127.0.0.1:6520"
 
 
+async def adb_stream(service):
+    reader, writer = await a.open_connection("127.0.0.1", 5037)
+    try:
+        for request in (f"host:transport:{SERIAL}", service):
+            b = request.encode()
+            writer.write(f"{len(b):04x}".encode() + b)
+            await writer.drain()
+            if await reader.readexactly(4) != b"OKAY":
+                raise Problem("ADB cannot reach Android. Check the disposable guest.")
+        return reader, writer
+    except BaseException:
+        writer.close()
+        raise
+
+
 async def _adb(service, seconds, *, limit=8 * 1024 * 1024, payload=None):
     async with a.timeout(seconds):
-        reader, writer = await a.open_connection("127.0.0.1", 5037)
+        reader, writer = await adb_stream(service)
         try:
-            for request in (f"host:transport:{SERIAL}", service):
-                b = request.encode()
-                writer.write(f"{len(b):04x}".encode() + b)
-                await writer.drain()
-                if await reader.readexactly(4) != b"OKAY":
-                    raise Problem(
-                        "ADB cannot reach Android. Check adb devices inside relay-android."
-                    )
             if payload is not None:
                 writer.write(payload)
                 await writer.drain()
@@ -147,20 +154,19 @@ async def prepare(notify, *, licensed=False, private=None, attempted=None):
     deadline = a.get_running_loop().time() + (48 if guided else 26)
     seen = set()
     retries = 2
-    for _ in range(8):
+    for _ in range(20 if guided else 8):
         try:
             if a.get_running_loop().time() >= deadline:
                 break
             await a.sleep(.25 if guided else .6)
-            xml = await shell(
-                """umask 077
-f=$(mktemp /data/local/tmp/relay.XXXXXX) || exit 1
-trap 'rm -f "$f"' EXIT
-uiautomator dump "$f" >/dev/null 2>&1 && cat "$f" """,
-                12 if guided else 6,
-            )
+            xml = await form_xml(seconds=12 if guided else 6)
             step = next_step(xml, licensed, private)
             if not step or step[0] in seen:
+                from fast_reader import current
+                reader = current.get()
+                if reader and not reader.disabled and "EditText" not in xml and 'password="true"' not in xml:
+                    # Fast reads can land in a Flutter animation.
+                    continue
                 # A previous screen may still be visible during a transition.
                 # Never tap it twice or poll an editable form.
                 if (retries and "EditText" not in xml
@@ -236,6 +242,13 @@ def target(node):
 
 
 async def form_xml(seconds=6):
+    from fast_reader import current
+    reader = current.get()
+    if reader:
+        text = await reader.read()
+        if text is not None:
+            return text
+        reader.timings["legacy_reads"] = reader.timings.get("legacy_reads", 0) + 1
     return await shell("""umask 077
 f=$(mktemp /data/local/tmp/relay.XXXXXX) || exit 1
 trap 'rm -f "$f"' EXIT

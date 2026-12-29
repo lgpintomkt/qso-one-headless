@@ -8,6 +8,7 @@ from pathlib import Path
 from aiohttp import web
 
 import android
+import fast_reader
 import discovery
 import bridge
 import transport
@@ -16,7 +17,7 @@ import ptt
 import mic_test
 
 SOCKET = "/run/qso-one-headless/guest.sock"
-VERSION = "0.6.0"
+VERSION = "0.6.1"
 BOOT_SECONDS = int(os.getenv("HEADLESS_BOOT_SECONDS", "360"))
 if not 60 <= BOOT_SECONDS <= 900:
     raise ValueError("HEADLESS_BOOT_SECONDS must be between 60 and 900")
@@ -91,8 +92,7 @@ class Lease:
     def mark(self, name):
         self.timings[name] = round(asyncio.get_running_loop().time() - self.started, 3)
 
-    async def prepare(self):
-        self.mark("guest_s")
+    async def onboarding(self):
         async with asyncio.timeout(75):
             status = await android.prepare(self.notify, licensed=self.options.get("licensed", False),
                                            private=self.options.get("private"), attempted=self.attempted_steps)
@@ -115,6 +115,11 @@ class Lease:
             async with asyncio.timeout(60):
                 await android.sign_in(lambda: login, transport.display_keyboard, self.notify)
             del login
+
+    async def prepare(self):
+        self.mark("guest_s")
+        async with fast_reader.during_setup(self.options.get("defer_login"), self.timings):
+            await self.onboarding()
         self.mark("ready_s")
         self.state = "ready"
         await self.notify("Controls available")

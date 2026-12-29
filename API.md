@@ -671,3 +671,48 @@ handoff, form_s the verified sign-in screen, submit_s the start of sign-in
 automation and ready_s the end of preparation. Subtract submit_s from
 ready_s to measure sign-in automation. The CLI reports elapsed_s separately
 from runner startup. That clock excludes image builds and prior standby time.
+
+### Client-owned calibration and faster sign-in (0.6.1)
+
+A trusted client may reuse a previous calibration clip. Keep the recording
+under the authenticated operator and input device pair, with explicit consent.
+Use a new recording when the microphone or capture settings change. Keep a
+way to delete or replace the clip. Verify the pair before every upload and
+avoid falling back to another device or account. The station has no recording
+library and does not receive a storage key, file path or device identifier.
+
+For a ready session with Relay audio, use the same calibration request for
+a saved clip as for a fresh recording. In this example the caller supplies
+an authorized store and a verified input device identifier.
+
+```python
+clip = bytearray(await store.read(operator_id, input_device_id))
+try:
+    result = await session.finish_setup(recording=clip, fast=True)
+finally:
+    clip[:] = bytes(len(clip))
+```
+
+The client must supply exactly 40 seconds of Relay audio. POST /mic-test
+accepts those bytes only during the wizard. Never stream a calibration file
+to /ptt or /audio. The WSL capture helper can also convert mono 8 kHz 16-bit
+PCM WAV to Relay without adjusting gain. Its optional --record path saves
+only after confirmation and refuses to overwrite a file. Use a private local
+directory. HEADLESS_CLIP selects one explicit client file for the WSL test.
+Without it, the existing capture remains memory-only. The frame count is
+a crude signal indicator and does not establish intelligibility.
+
+The optional setup reader runs only during display-off deferred onboarding
+and credential entry. Build it before building the backend with
+`docker build -f Dockerfile.reader --output type=local,dest=./reader .`
+and set HEADLESS_FAST_READER=1 for the backend. The WSL launcher handles this
+automatically. The helper uses a private ADB pipe to return one fresh view
+tree per request. It opens no listener and cannot issue taps. Password text
+is omitted. A failed read closes the pipe and falls back to UIAutomator.
+The reader is closed before the station becomes ready. Ordinary screen
+checks remain in force for calibration, connection, hangup and PTT.
+
+Check timings.fast_reads and timings.reader_fallback. If the optional build
+failed, the launcher disables the reader and announces that fallback.
+Measure form_s minus guest_s and ready_s minus submit_s separately.
+Compare repeat runs on the same station and with the same clip.

@@ -1,0 +1,87 @@
+"""One private snapshot pipe per preparation task. No guest-side network listener."""
+import asyncio
+import contextvars
+import os
+from contextlib import asynccontextmanager
+from pathlib import Path
+import xml.etree.ElementTree as ET
+
+import android
+
+current = contextvars.ContextVar("setup_reader", default=None)
+DEX = Path(__file__).with_name("reader") / "classes.dex"
+
+
+class Reader:
+    def __init__(self, timings):
+        self.timings = timings
+        self.writer = None
+        self.disabled = False
+
+    async def open(self):
+        dex = DEX.read_bytes()
+        if not dex.startswith(b"dex\n") or len(dex) > 65536:
+            raise ValueError()
+        # The executable is fixed at image build time. The only other input
+        # on this raw ADB stream is R (fresh snapshot) or Q (quit).
+        command = ("exec:umask 077; d=$(mktemp -d /data/local/tmp/qso.XXXXXX) || exit 1; "
+                   "trap 'rm -f \"$d/r.dex\"; rmdir \"$d\"' EXIT; "
+                   f'head -c {len(dex)} > "$d/r.dex" && chmod 400 "$d/r.dex" && '
+                   'CLASSPATH="$d/r.dex" app_process /system/bin SetupReader 2>/dev/null')
+        self.reader, self.writer = await android.adb_stream(command)
+        self.writer.write(dex)
+        await self.writer.drain()
+        if await self.reader.readexactly(4) != b"QSO1":
+            raise ValueError()
+
+    async def read(self):
+        if self.disabled:
+            return None
+        try:
+            async with asyncio.timeout(7 if not self.writer else 3):
+                if not self.writer:
+                    await self.open()
+                self.writer.write(b"R")
+                await self.writer.drain()
+                length = int.from_bytes(await self.reader.readexactly(4), "big")
+                if not 1 <= length <= 2**20:
+                    raise ValueError()
+                text = (await self.reader.readexactly(length)).decode()
+                tree = ET.fromstring(text)
+                if tree.tag != "hierarchy" or tree.find("node") is None or any(
+                        n.get("package") != android.PKG for n in tree.iter("node")):
+                    raise ValueError()
+                self.timings["fast_reads"] = self.timings.get("fast_reads", 0) + 1
+                return text
+        except (OSError, EOFError, ValueError, ET.ParseError, android.Problem):
+            self.timings["reader_fallback"] = True
+            await self.close()
+            return None
+
+    async def close(self):
+        self.disabled = True
+        if self.writer:
+            try:
+                async with asyncio.timeout(1):
+                    self.writer.write(b"Q")
+                    await self.writer.drain()
+                    await self.reader.read(1)
+            except OSError:
+                pass
+            finally:
+                self.writer.close()
+                self.writer = None
+
+
+@asynccontextmanager
+async def during_setup(enabled, timings):
+    if not enabled or os.getenv("HEADLESS_FAST_READER") != "1":
+        yield
+        return
+    reader = Reader(timings)
+    token = current.set(reader)
+    try:
+        yield
+    finally:
+        current.reset(token)
+        await reader.close()

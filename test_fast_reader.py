@@ -1,0 +1,85 @@
+import asyncio
+import io
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch, AsyncMock, MagicMock
+import wave
+
+import android
+import capture_wsl
+import fast_reader
+
+
+class ReadTests(unittest.IsolatedAsyncioTestCase):
+    async def test_private_stream(self):
+        reader = asyncio.StreamReader()
+        writer = MagicMock()
+        writer.drain = AsyncMock()
+        reader.feed_data(b"QSO1")
+        for value in ("one", "two"):
+            xml = f'<hierarchy><node package="{android.PKG}" text="{value}"/></hierarchy>'.encode()
+            reader.feed_data(len(xml).to_bytes(4, "big") + xml)
+        reader.feed_eof()
+        stats = {}
+        with patch.dict(os.environ, HEADLESS_FAST_READER="1"), \
+                patch("android.adb_stream", return_value=(reader, writer)) as connect, \
+                patch.object(Path, "read_bytes", return_value=b"dex\nmock"), \
+                patch("android.shell", return_value="fallback") as shell:
+            async with fast_reader.during_setup(True, stats):
+                self.assertIn("one", await android.form_xml())
+                self.assertIn("two", await android.form_xml())
+                shell.assert_not_awaited()
+                self.assertEqual(await android.form_xml(), "fallback")
+                self.assertEqual(await android.form_xml(), "fallback")
+            connect.assert_awaited_once()
+            self.assertTrue(stats["reader_fallback"])
+            self.assertEqual(stats["fast_reads"], 2)
+            writer.close.assert_called_once()
+            self.assertIsNone(fast_reader.current.get())
+
+    async def test_foreign_tree_fails_closed(self):
+        r = asyncio.StreamReader()
+        data = b'<hierarchy><node package="other"/></hierarchy>'
+        r.feed_data(len(data).to_bytes(4, "big") + data)
+        r.feed_eof()
+        reader = fast_reader.Reader({})
+        reader.reader, reader.writer = r, MagicMock()
+        reader.writer.drain = AsyncMock()
+        self.assertIsNone(await reader.read())
+        self.assertTrue(reader.disabled)
+
+
+class ClipTests(unittest.TestCase):
+    def test_roundtrip(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("sys.stderr", io.StringIO()):
+            target = str(Path(tmp) / "device.relay")
+            samples = bytes([27, 235]) * 160000
+            with patch("capture_wsl.capture", side_effect=lambda buf: buf.extend(samples)), \
+                    patch("builtins.input", side_effect=["n", "y", "y"]):
+                with self.assertRaises(SystemExit):
+                    capture_wsl.save_clip(target)
+                self.assertFalse(Path(target).exists())
+                capture_wsl.save_clip(target)
+                self.assertEqual(capture_wsl.load_clip(target), samples)
+                with self.assertRaises(FileExistsError):
+                    capture_wsl.save_clip(target)
+            for bad in (bytes(320000), samples[:-1], samples + b"0"):
+                Path(target).write_bytes(bad)
+                with self.assertRaises(ValueError):
+                    capture_wsl.load_clip(target)
+
+    def test_wav(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("sys.stderr", io.StringIO()):
+            path = str(Path(tmp) / "mic.wav")
+            pcm = b"\x00\x10" * 320000
+            for rate in (8000, 16000):
+                with wave.open(path, "wb") as w:
+                    w.setparams((1, 2, rate, 0, "NONE", "NONE"))
+                    w.writeframes(pcm)
+                if rate == 8000:
+                    self.assertEqual(capture_wsl.load_clip(path), capture_wsl.relay(pcm))
+                else:
+                    with self.assertRaises(ValueError):
+                        capture_wsl.load_clip(path)
