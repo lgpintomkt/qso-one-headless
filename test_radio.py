@@ -315,3 +315,25 @@ class ConnectRows(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(radio.Rejected):
             await radio.change(268401)
         self.shell.assert_not_awaited()
+
+    async def test_connected_then_missing_confirmation_dumps(self):
+        connected = CONNECTED.replace("268", "268401")
+        self.dump.side_effect = [self.xml, self.xml, connected, "", "<hierarchy", connected]
+        result = await radio.change(268401)
+        self.assertEqual(result.talkgroup, 268401)
+        self.shell.assert_awaited_once_with("input tap 606 792", 3)
+
+    async def test_incomplete_confirmation_exhausts_budget(self):
+        connected = CONNECTED.replace("268", "268401")
+        self.dump.side_effect = [self.xml, self.xml, connected, "", "<hierarchy/>", "<bad", ""]
+        with self.assertRaises(radio.Unconfirmed):
+            await radio.change(268401)
+        self.assertEqual(self.dump.await_count, 7)
+        self.shell.assert_awaited_once()
+
+    async def test_valid_directory_interrupts_confirmation(self):
+        connected = CONNECTED.replace("268", "268401")
+        self.dump.side_effect = [self.xml, self.xml, connected, "", self.xml, connected, ""]
+        with self.assertRaises(radio.Unconfirmed):
+            await radio.change(268401)
+        self.shell.assert_awaited_once()

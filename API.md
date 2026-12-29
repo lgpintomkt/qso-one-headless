@@ -389,3 +389,13 @@ panel confirm the UI transition. Provider On alone cannot confirm it. A
 different active group stops the operation. On an uncertain result inspect
 before any further input. Never auto-retry a connection request. No PTT,
 provider change, search, scroll or talkgroup creation is performed.
+
+### Confirmation after transient dump failures (0.5.1)
+
+After a single radio tap, at most five Android reads are attempted within
+the request deadline. Empty, malformed and node-less hierarchies consume
+a read without confirming or contradicting the previous observation.
+Two matching valid outcomes are still required. A valid intervening
+directory interrupts connection confirmation. A different connected
+group stops verification. A focus failure stops the request. If the
+outcome remains unconfirmed, check GET /state before any further input.

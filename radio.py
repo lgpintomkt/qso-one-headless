@@ -256,13 +256,28 @@ def directory(tree, *, allow_targets=False):
                   call_type=modes[0] if len(modes) == 1 else None)
 
 
-def inspect(xml):
+class MissingDump(android.Problem):
+    """The guest did not supply a usable UI hierarchy."""
+
+
+def parse_dump(xml):
     try:
         tree = ET.fromstring(xml)
     except ET.ParseError:
+        raise MissingDump("Invalid UI hierarchy") from None
+    if tree.tag != "hierarchy" or tree.find("node") is None:
+        raise MissingDump("Missing UI nodes")
+    return tree
+
+
+def inspect(xml):
+    try:
+        return inspect_tree(parse_dump(xml), xml)
+    except MissingDump:
         return Screen()
-    if tree.tag != "hierarchy":
-        return Screen()
+
+
+def inspect_tree(tree, xml):
     panel = call_panel(tree)
     if panel is not None:
         return panel
@@ -335,16 +350,19 @@ def returned_to_directory(screen):
             and screen.talkgroup is None and "disconnect" not in screen.targets)
 
 
-async def observe():
-    for attempt in range(2):
+async def observe(*, attempts=2):
+    for attempt in range(attempts):
         await android.verify_focus()
         xml = await android.form_xml(seconds=15)
         await android.verify_focus()
-        if xml.strip():
-            return inspect(xml)
-        if not attempt:
+        try:
+            tree = parse_dump(xml)
+        except MissingDump:
+            if attempt + 1 == attempts:
+                raise
             await asyncio.sleep(.5)
-    raise android.Problem("Empty UI hierarchy")
+            continue
+        return inspect_tree(tree, xml)
 
 
 async def change(destination, *, expected_group=None):
@@ -374,7 +392,12 @@ async def change(destination, *, expected_group=None):
         returned = 0
         for _ in range(5):
             await asyncio.sleep(.35)
-            screen = await observe()
+            try:
+                screen = await observe(attempts=1)
+            except MissingDump:
+                # A missing read consumes one slot, but supplies no contradictory
+                # state. Never return to the tap path or retry lost focus.
+                continue
             # Provider On can persist after the foreground group call ends.
             back = (destination is None and second.provider_status == "on"
                     and returned_to_directory(screen))
