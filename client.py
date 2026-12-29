@@ -32,7 +32,7 @@ class Session:
                 pass
 
     def channel(self, name):
-        if name not in ("control", "media", "events"):
+        if name not in ("control", "media", "events", "audio"):
             raise ValueError("Unknown channel")
         return self.http.ws_connect(self.url + "/" + name, heartbeat=10,
                                     max_msg_size=8 * 1024 * 1024)

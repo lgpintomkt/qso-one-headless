@@ -33,7 +33,7 @@ between browser and guest. Compose publishes only the HTTP API.
 3. GET the Location or open its `/events` WebSocket. Wait for state
    `ready` before connecting controls. Ready means the controls are
    available. Confirm account identity and radio connection separately.
-4. DELETE the Location to release the station (204). Closing control
+4. DELETE the Location to release the station (204). Closing control, audio
    or media also ends the lease. A stopped lease may already return 404.
    The most recent terminal snapshot is retained as closed or failed.
    A failed guest requires a new session.
@@ -58,7 +58,8 @@ One connection per channel. Duplicate connections return 409.
 | Channel | Messages |
 | --- | --- |
 | /events | Read-only JSON snapshots starting with current state. Poll GET after disconnect. |
-| /control | Wait for ready. Send JSON commands below. Frame replies are binary PNG or JSON with unchanged=true. |
+| /control | Wait for ready. Send JSON commands below. Frame replies are binary PNG or JPEG or JSON with unchanged=true. |
+| /audio | Wait for the text ready, then exchange 40 ms binary packets. |
 | /media | Wait for ready. Send request-offer, offer/answer with sdp, or ice-candidate with candidate. Incoming Cuttlefish signals are wrapped in a signal field. |
 
 ```json
@@ -78,18 +79,42 @@ the session. This is a pointer watchdog, not verified radio TX control.
 No unattended transmission, automated network selection or TX status API
 is implemented. Use an isolated test station during commissioning.
 
+## Station media
+
+The Compose audio worker runs the Relay Chromium bridge, isolated in its
+own non-root container with no host audio devices. It shares the backend
+network namespace. Its internal HTTP server is on 127.0.0.1:8788 only.
+Never publish it. The inherited Chromium launcher disables the Chromium
+sandbox inside this container. Use a dedicated trusted host and image.
+Keep the worker isolated from untrusted content and host mounts.
+
+For a remote PWA session, POST /v1/sessions with
+`{"display":"balanced","audio":"relay"}`. Open control and audio separately.
+The control channel still accepts a frame request at a time. Profiles
+economy, balanced, fast and turbo cap active sampling at 4, 10, 15 and
+20 fps respectively. Unchanged images return JSON. Missing or stale video
+falls back to ADB PNG. The default display is png. Direct WebRTC via media
+is available only without bridge audio or a JPEG profile.
+
+For an audio-only consumer use `{"display":"off","audio":"pcm_s16le"}`.
+This disables control and direct media. No image frames are delivered to
+the client. Wait for the audio socket's ready message. Audio formats are
+mono 8 kHz, 320 samples per packet in both directions. Relay uses its own
+320-byte signed logarithmic format. PCM uses 640 bytes, signed little-endian
+16-bit samples converted through the Relay codec. It retains that codec's
+quality limits. Send packets at real-time speed. Audio delivery alone
+does not select a destination or key the radio.
+
+Check bridge_online on /v1/capabilities before allocation. Worker-dependent
+sessions return 503 if offline. Losing the worker terminates an active
+bridged lease. GET the session for audio_ready, levels and frame counters.
+The tx and rx counters are WebRTC packet counts, not radio state.
+
 ## HAMNET Relay
 
-Use client.py and relay_adapter.py together in the trusted gateway.
-For the local direct-WebRTC path, after Relay's existing authorization
-and exclusive lock, replace its local guest allocation call with
-`await relay_session(ws, base, token)` from relay_adapter. Pass the API
-base URL without /v1. Ensure Docker networking allows the gateway to reach
-the API. A different container's localhost points to that container.
-The adapter forwards startup progress, signaling and controls and releases
-the session on browser closure. Relay keeps operator policy and credentials.
-The existing Relay repository has not been modified. Its separate remote
-voice bridge, OTP integration and saved disks are outside this version.
+Relay's feat/mvp branch includes the gateway and deployment instructions in
+[HEADLESS.md](https://github.com/lgpintomkt/hamnet-relay/blob/feat/mvp/HEADLESS.md).
+The local relay_adapter.py example covers direct signaling only.
 
 ## Live acceptance checks
 

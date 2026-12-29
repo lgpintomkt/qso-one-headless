@@ -4,7 +4,7 @@ QSO One Headless is a self-hosted project for running a QSO One digital voice st
 
 **Status** — Experimental. The first implementation provides an exclusive,
 disposable Android session, onboarding and optional sign-in automation,
-PNG display, input controls and direct WebRTC signaling. It requires a
+PNG and adaptive JPEG display, input controls, direct WebRTC signaling and an audio bridge. It requires a
 separately prepared Cuttlefish image. Live Android and audio validation
 is still pending.
 
@@ -16,9 +16,9 @@ Clients can request screen frames and send touch and keyboard input.
 
 ## HAMNET Relay integration
 
-[HAMNET Relay](https://github.com/lgpintomkt/hamnet-relay) will be the first client. Headless will manage the Android device, QSO One sessions and audio. Relay will handle operator access and the browser interface.
+[HAMNET Relay](https://github.com/lgpintomkt/hamnet-relay) is the first integration target. Headless manages the Android device, QSO One sessions and audio. Relay handles operator access and the browser interface.
 
-Other clients, including custom radio terminals, will be able to use the Headless API directly.
+Other clients, including custom radio terminals, can use the Headless API directly.
 
 QSO One is proprietary and distributed separately.
 
@@ -63,3 +63,8 @@ See [client.py](client.py) for the async client and
 ## License
 
 [AGPL-3.0-only](LICENSE). See [NOTICE](NOTICE) for HAMNET Relay attribution.
+
+The [HAMNET Relay gateway](https://github.com/lgpintomkt/hamnet-relay/blob/feat/mvp/HEADLESS.md)
+chooses whether to start a local station or use an existing server. Both use
+this API. For low-bandwidth clients, request a display profile and Relay
+audio. An audio gateway can request 8 kHz PCM without receiving images.

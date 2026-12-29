@@ -19,3 +19,22 @@ services:
       interval: 5s
       timeout: 3s
       retries: 5
+  audio:
+    build: ./worker
+    network_mode: service:backend
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+    init: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs:
+      - /tmp:uid=10002,gid=10002,mode=0700
+    shm_size: 256mb
+    healthcheck:
+      test: ["CMD", "python3", "/run_audio.py", "check"]
+      interval: 5s
+      timeout: 4s
+      retries: 12

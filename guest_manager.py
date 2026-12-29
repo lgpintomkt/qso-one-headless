@@ -185,6 +185,7 @@ if __name__ == "__main__":
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     discard()
     if sys.argv[1:] == ["--cleanup"]:
+        SOCKET.unlink(missing_ok=True)
         sys.exit(0)
     image = run("image", "inspect", "-f", "{{.Id}}", os.environ["ANDROID_IMAGE"])
     SOCKET.unlink(missing_ok=True)
@@ -205,3 +206,4 @@ if __name__ == "__main__":
             server.serve_forever()
         finally:
             discard()
+            SOCKET.unlink(missing_ok=True)

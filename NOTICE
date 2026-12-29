@@ -6,3 +6,7 @@ android.py is taken from Relay. guest_manager.py and its tests are adapted
 for standalone ephemeral stations. transport.py extracts the Cuttlefish
 signaling and Android input handlers from station.py. Changes for QSO One
 Headless dated 2026-12-29. No APK or station image is bundled.
+
+bridge.py, the adaptive frame loop in transport.py and the Chromium worker
+under worker/ adapt HAMNET Relay station.py, web/ and deploy/audio/ from
+the same revision. Adapted for per-lease media on 2026-12-29.

@@ -6,6 +6,7 @@ from aiohttp import WSServerHandshakeError
 from aiohttp.test_utils import TestClient, TestServer
 
 import service
+import bridge
 
 TOKEN = "a" * 40
 AUTH = {"Authorization": "Bearer " + TOKEN}
@@ -41,7 +42,8 @@ class StationTest(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch("asyncio.open_unix_connection", open_manager))
         self.addCleanup(self.server.close)
         self.prepare = self.enterContext(patch("android.prepare", new_callable=AsyncMock))
-        self.client = TestClient(TestServer(service.build(TOKEN, path, ttl=1)))
+        self.worker = bridge.Worker()
+        self.client = TestClient(TestServer(service.build(TOKEN, path, ttl=1, worker=self.worker)))
         await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
 
@@ -203,3 +205,73 @@ class StationTest(unittest.IsolatedAsyncioTestCase):
                 await ws.send_json({"type": "stop"})
                 await asyncio.wait_for(self.closed.wait(), 2)
                 await ws.close()
+
+    async def attach_worker(self):
+        from aiohttp import web
+        app = web.Application()
+        app.router.add_get("/{name}", self.worker.serve)
+        client = TestClient(TestServer(app))
+        await client.start_server()
+        self.addAsyncCleanup(client.close)
+        headers = {"Host": "127.0.0.1:8788"}
+        ws = await client.ws_connect("/bridge", headers=headers, origin="http://127.0.0.1:8788")
+        await ws.send_json({"heartbeat": True})
+        async with asyncio.timeout(1):
+            while not self.worker.online():
+                await asyncio.sleep(.01)
+        async def connect(http, signals):
+            return AsyncMock(), asyncio.Event().wait
+        self.enterContext(patch("transport.connect_cvd", connect))
+        return ws
+
+    async def test_missing_worker(self):
+        response = await self.client.post("/v1/sessions", headers=AUTH, json={"audio": "relay"})
+        self.assertEqual(response.status, 503)
+        self.assertFalse(self.started.is_set())
+
+    async def test_pcm_without_screen(self):
+        worker = await self.attach_worker()
+        await self.create(display="off", audio="pcm_s16le")
+        start = await worker.receive_json(timeout=1)
+        self.assertNotIn("display", start)
+        key = start["start"]
+        with self.assertRaises(WSServerHandshakeError):
+            await self.ws("control")
+        audio = await self.ws("audio")
+        await worker.send_json({"session": key, "ready": True})
+        self.assertEqual(await audio.receive_str(timeout=1), "ready")
+        await worker.send_bytes(b"x" * 43 + bytes(320))
+        await worker.send_bytes(key.encode() + b"\x7f\x81" * 160)
+        frame = await audio.receive_bytes(timeout=1)
+        self.assertEqual(frame, b"\xff\x7f\x01\x80" * 160)
+        await audio.send_bytes(frame)
+        self.assertEqual(await worker.receive_bytes(timeout=1), b"\x7f\x81" * 160)
+        await audio.close()
+        self.assertEqual(await worker.receive_json(timeout=1), {"end": key})
+        await self.wait("closed")
+
+    async def test_display(self):
+        self.enterContext(patch("android.screen_png", return_value=b"PNG"))
+        self.enterContext(patch("android.shell", new_callable=AsyncMock))
+        worker = await self.attach_worker()
+        await self.create(display="fast")
+        start = await worker.receive_json(timeout=1)
+        key = start["start"]
+        self.assertEqual(start["display"], "fast")
+        await worker.send_json({"session": key, "video": True})
+        ws = await self.ws("control")
+        await ws.receive_json()
+        await ws.send_json({"type": "back"})
+        jpeg = b"\xff\xd8\xffimage\xff\xd9"
+        for index in range(3):
+            await ws.send_json({"type": "frame"})
+            pull = await worker.receive_json(timeout=1)
+            self.assertEqual(pull["width"], 480)
+            await worker.send_bytes(bytes(17) + jpeg)
+            await worker.send_bytes(bytes.fromhex(pull["pull"]) + (jpeg if index < 2 else b""))
+            if index == 1:
+                self.assertEqual(await ws.receive_json(timeout=1), {"unchanged": True})
+            else:
+                self.assertEqual(await ws.receive_bytes(timeout=1), jpeg if index == 0 else b"PNG")
+        await ws.close()
+        await self.wait("closed")

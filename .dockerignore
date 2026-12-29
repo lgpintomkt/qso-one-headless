@@ -3,3 +3,5 @@
 !service.py
 !transport.py
 !android.py
+!worker
+!bridge.py

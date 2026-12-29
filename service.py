@@ -8,10 +8,11 @@ from pathlib import Path
 from aiohttp import web
 
 import android
+import bridge
 import transport
 
 SOCKET = "/run/qso-one-headless/guest.sock"
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 
 class Lease:
@@ -24,6 +25,10 @@ class Lease:
         self.stop = asyncio.Event()
         self.listeners = set()
         self.channels = {}
+        self.display = options.get("display", "png")
+        self.voice = None
+        if "audio" in options or self.display in bridge.PROFILES:
+            self.voice = bridge.Voice(station.worker, self.display, options.get("audio", "relay"))
         self.renew()
         self.task = asyncio.create_task(self.run())
 
@@ -32,7 +37,10 @@ class Lease:
 
     def snapshot(self):
         return dict(id=self.id, state=self.state, stage=self.stage,
-                    lease_seconds=self.station.ttl)
+                    lease_seconds=self.station.ttl, display=self.display,
+                    audio=self.options.get("audio"), audio_ready=bool(self.voice and self.voice.ready
+                    and self.state == "ready"), levels=self.voice.levels if self.voice else {},
+                    frames=self.voice.stats if self.voice else {})
 
     async def notify(self, stage):
         self.stage = stage
@@ -62,7 +70,10 @@ class Lease:
             del login
         self.state = "ready"
         await self.notify("Controls available")
-        await self.stop.wait()
+        if self.voice:
+            await transport.race(self.voice.run(), self.stop.wait())
+        else:
+            await self.stop.wait()
 
     async def guest(self):
         reader, writer = await asyncio.open_unix_connection(self.station.socket)
@@ -100,6 +111,7 @@ class Lease:
 
 class Station:
     def __init__(self, socket, ttl):
+        self.worker = bridge.Worker()
         self.socket = socket
         self.ttl = ttl
         self.current = self.last = None
@@ -113,7 +125,9 @@ class Station:
         return web.json_response(dict(
             version=VERSION, busy=self.current is not None,
             manager_socket=Path(self.socket).is_socket(),
-            modes=["ephemeral"], channels=["control", "media", "events"],
+            modes=["ephemeral"], channels=["control", "media", "events", "audio"],
+            bridge_online=self.worker.online(), display_profiles=["png", *bridge.PROFILES],
+            audio_formats=bridge.FORMATS,
             automation=["onboarding", "login_form"], max_sessions=1))
 
     async def create(self, request):
@@ -121,10 +135,15 @@ class Station:
             data = await request.json() if request.can_read_body else {}
         except (ValueError, web.HTTPBadRequest):
             raise web.HTTPBadRequest(text="Invalid JSON")
-        if (not isinstance(data, dict) or set(data) - {"mode", "licensed", "private", "login"}
+        if (not isinstance(data, dict) or set(data) - {"mode", "licensed", "private", "login", "display", "audio"}
                 or data.get("mode", "ephemeral") != "ephemeral"
                 or any(type(data[k]) is not bool for k in ("licensed", "private") if k in data)):
             raise web.HTTPBadRequest(text="Invalid session options")
+        if (data.get("display", "png") not in ("png", "off", *bridge.PROFILES)
+                or data.get("audio", "relay") not in bridge.FORMATS):
+            raise web.HTTPBadRequest(text="Unsupported media options")
+        if ("audio" in data or data.get("display", "png") in bridge.PROFILES) and not self.worker.online():
+            raise web.HTTPServiceUnavailable(text="Media worker unavailable")
         if "login" in data:
             login = data["login"]
             if (not data.get("licensed") or not isinstance(login, list) or len(login) != 2
@@ -164,6 +183,10 @@ class Station:
     async def channel(self, request):
         lease = self.lookup(request)
         kind = request.match_info["kind"]
+        if ((kind == "audio" and "audio" not in lease.options)
+                or (kind == "media" and (lease.voice or lease.display == "off"))
+                or (kind == "control" and lease.display == "off")):
+            raise web.HTTPConflict()
         if kind in lease.channels or (kind != "events" and lease.state != "ready"):
             raise web.HTTPConflict()
         if lease.stop.is_set() or lease.state in ("failed", "closed"):
@@ -187,8 +210,12 @@ class Station:
                     await transport.race(publish(), ws.receive())
                 finally:
                     lease.listeners.remove(queue)
+            elif kind == "audio":
+                await lease.voice.audio(ws)
+            elif kind == "control":
+                await transport.control(ws, lease.voice, bridge.PROFILES.get(lease.display))
             else:
-                await {"control": transport.control, "media": transport.media}[kind](ws)
+                await transport.media(ws)
         except Exception as exc:
             logging.warning("Channel failed (%s)", type(exc).__name__)
         finally:
@@ -199,8 +226,8 @@ class Station:
         return ws
 
 
-def build(token, socket=SOCKET, ttl=60):
-    if not token.isascii() or not token.isprintable() or len(token.strip()) < 32:
+def build(token, socket=SOCKET, ttl=60, *, worker=None, serve_worker=False):
+    if token != token.strip() or not token.isascii() or not token.isprintable() or len(token.strip()) < 32:
         raise ValueError("Set HEADLESS_TOKEN to a random secret of at least 32 characters")
 
     @web.middleware
@@ -215,6 +242,10 @@ def build(token, socket=SOCKET, ttl=60):
 
     app = web.Application(middlewares=[authorize], client_max_size=4096)
     station = Station(socket, ttl)
+    if worker is not None:
+        station.worker = worker
+    if serve_worker:
+        app.cleanup_ctx.append(station.worker.local_server)
     app.on_shutdown.append(station.shutdown)
     for route in ("health", "station", "capabilities"):
         app.router.add_get("/v1/" + route, station.status)
@@ -223,10 +254,10 @@ def build(token, socket=SOCKET, ttl=60):
     app.router.add_get(path, station.get)
     app.router.add_delete(path, station.delete)
     app.router.add_post(path + "/heartbeat", station.heartbeat)
-    app.router.add_get(path + "/{kind:events|control|media}", station.channel)
+    app.router.add_get(path + "/{kind:events|control|media|audio}", station.channel)
     return app
 
 
 if __name__ == "__main__":
-    web.run_app(build(os.environ["HEADLESS_TOKEN"]), access_log=None,
+    web.run_app(build(os.environ["HEADLESS_TOKEN"], serve_worker=True), access_log=None,
                 host=os.getenv("HEADLESS_BIND", "127.0.0.1"), port=8787)

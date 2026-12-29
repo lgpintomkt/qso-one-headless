@@ -228,26 +228,58 @@ async def media(ws):
         await race(receive(), read())
 
 
-async def control(ws):
+async def control(ws, stream=None, profile=None):
     """Frame requests never block the pointer watchdog."""
     touch = GuestTouch()
     requested = a.Event()
     clock = a.get_running_loop()
 
+    current = stream
+    idle_wait, active_time = {"fast": (0.25, 2.5), "turbo": (0.15, 3.0)}.get(current.display if current else None, (0.45, 1.5))
+    activity = a.Event()
+    active_until = 0
+
     async def frames():
         previous = None
+        earliest = 0
         while True:
             await requested.wait()
             requested.clear()
-            frame = await android.screen_png()
-            if frame == previous:
+            await a.sleep(max(0, earliest - clock.time()))
+            if (profile and current and current.worker.current is current and current.video
+                    and clock.time() >= current.retry and clock.time() >= active_until):
+                # A new command wakes idle polling without bypassing the RF budget.
+                activity.clear()
+                try:
+                    await a.wait_for(activity.wait(), idle_wait)
+                except TimeoutError:
+                    pass
+            start = clock.time()
+            frame = await current.pull(profile) if profile and current else None
+            fast = frame is not None
+            if not fast:
+                frame = await android.screen_png()
+            digest = frame
+            interval = 1.0
+            if fast:
+                interval = max(1 / profile[2], len(frame) / profile[3] if digest != previous else 0)
+            earliest = start + interval
+            if current:
+                stats = current.stats
+                stats.update(source="jpeg" if fast else "png",
+                             captureMs=round((clock.time() - start) * 1000))
+                stats["samples"] += 1
+                if digest != previous:
+                    stats["frames"] += 1
+                    stats["bytes"] += len(frame)
+            if digest == previous:
                 await ws.send_json({"unchanged": True})
             else:
                 await ws.send_bytes(frame)
-                previous = frame
-            await a.sleep(0.5)
+                previous = digest
 
     async def commands():
+        nonlocal active_until
         deadline = 0
         while True:
             remaining = deadline - clock.time() if touch.last else None
@@ -260,8 +292,12 @@ async def control(ws):
             kind = data["type"]
             if kind == "frame":
                 requested.set()
-            elif kind == "hold" and touch.last:
-                deadline = clock.time() + 4
+            elif kind == "hold":
+                if touch.last:
+                    deadline = clock.time() + 4
+            elif kind == "visibility":
+                if data.get("hidden") is True:
+                    await touch.release()
             elif kind == "pointer":
                 if data["action"] == "swipe":
                     ok = await touch.swipe(data)
@@ -280,6 +316,9 @@ async def control(ws):
                 await android.shell("input keyevent KEYCODE_BACK", 3)
             else:
                 return
+            if kind in ("pointer", "keyboard", "back", "dpad"):
+                active_until = clock.time() + active_time
+                activity.set()
 
     try:
         await ws.send_json({"ready": True, "pointer": True, "dpad": True})
