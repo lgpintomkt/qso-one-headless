@@ -17,7 +17,7 @@ import ptt
 import mic_test
 
 SOCKET = "/run/qso-one-headless/guest.sock"
-VERSION = "0.7.0"
+VERSION = "0.7.1"
 BOOT_SECONDS = int(os.getenv("HEADLESS_BOOT_SECONDS", "360"))
 if not 60 <= BOOT_SECONDS <= 900:
     raise ValueError("HEADLESS_BOOT_SECONDS must be between 60 and 900")
@@ -37,7 +37,7 @@ class Lease:
     def __init__(self, station, options, *, standby=False):
         self.prewarmed = standby
         self.claimed = asyncio.Event()
-        self.form_available = False
+        self.prompt_available = False
         self.failure = None
         self.station = station
         self.options = options
@@ -74,7 +74,7 @@ class Lease:
         self.timings.clear()
         self.timings.update(reader_enabled=enabled, fast_reads=0, legacy_reads=0)
         self.started = asyncio.get_running_loop().time()
-        self.stage = "Rechecking login form"
+        self.stage = "Rechecking licence prompt"
         self.renew()
         self.claimed.set()
 
@@ -123,25 +123,38 @@ class Lease:
                 raise android.Problem("Expected empty standby form")
             await android.verify_focus()
 
+    async def wait_for_operator(self):
+        await self.notify("Checking licence prompt")
+        await android.verify_licence_prompt()
+        self.mark("prompt_s")
+        await self.notify("Waiting at licence prompt")
+        self.prompt_available = True
+        while not self.claimed.is_set():
+            try:
+                await asyncio.wait_for(self.claimed.wait(), 60)
+            except TimeoutError:
+                if not self.claimed.is_set():
+                    await android.verify_licence_prompt()
+        async with asyncio.timeout(75):
+            await android.verify_licence_prompt()
+            self.mark("handoff_s")
+            await android.grant_microphone(self.notify)
+            await android.advance_setup(self.notify, licensed=self.options["licensed"],
+                                        private=self.options["private"], attempted=self.attempted_steps)
+
     async def onboarding(self):
         async with asyncio.timeout(75):
-            status = await android.prepare(self.notify, licensed=self.options.get("licensed", False),
-                                           private=self.options.get("private"), attempted=self.attempted_steps)
+            if self.prewarmed:
+                status = await android.prepare(self.notify, standby=True, attempted=self.attempted_steps)
+            else:
+                status = await android.prepare(self.notify, licensed=self.options.get("licensed", False),
+                                               private=self.options.get("private"), attempted=self.attempted_steps)
             self.notifications = status if status in ("command_ok", "disabled") else "unconfirmed"
+        if self.prewarmed:
+            await self.wait_for_operator()
         if self.options.get("defer_login"):
             await self.notify("Checking login form")
             await self.check_form()
-            if self.prewarmed:
-                self.mark("form_s")
-                await self.notify("Standby ready")
-                self.form_available = True
-                while not self.claimed.is_set():
-                    try:
-                        await asyncio.wait_for(self.claimed.wait(), 60)
-                    except TimeoutError:
-                        if not self.claimed.is_set():
-                            await self.check_form()
-                await self.check_form()
             self.mark("form_s")
             self.login_ready = True
             try:
@@ -212,13 +225,14 @@ class Station:
         self.ttl = ttl
         self.current = self.last = None
 
-        self.profile = self.idle = self.retry = self.last_failure = None
+        self.idle = self.retry = self.last_failure = None
+        self.standby_enabled = False
         self.closing = False
 
     def replenish(self):
         self.retry = None
-        if self.profile and not self.closing and not self.current and not self.idle:
-            self.idle = Lease(self, dict(self.profile), standby=True)
+        if self.standby_enabled and not self.closing and not self.current and not self.idle:
+            self.idle = Lease(self, dict(display="off", defer_login=True), standby=True)
 
     def finished(self, lease):
         if lease is self.current:
@@ -226,7 +240,7 @@ class Station:
             self.current = None
         elif lease is self.idle:
             self.idle = None
-        if self.profile and not self.closing:
+        if self.standby_enabled and not self.closing:
             if lease.failure:
                 self.last_failure = lease.failure
                 self.retry = asyncio.get_running_loop().call_later(10, self.replenish)
@@ -235,10 +249,10 @@ class Station:
 
     def standby_status(self):
         if self.idle:
-            ready = self.idle.form_available and not self.idle.stop.is_set() and self.idle.state == "starting"
+            ready = self.idle.prompt_available and not self.idle.stop.is_set() and self.idle.state == "starting"
             return dict(state="ready" if ready else "preparing", stage=self.idle.stage,
                         timings=dict(self.idle.timings), last_failure=self.last_failure)
-        state = "disabled" if not self.profile else "occupied" if self.current else "retrying"
+        state = "disabled" if not self.standby_enabled else "occupied" if self.current else "retrying"
         return dict(state=state, last_failure=self.last_failure)
 
     async def standby(self, request):
@@ -246,24 +260,21 @@ class Station:
             await self.disable()
             return web.Response(status=204)
         try:
-            data = await request.json()
+            data = await request.json() if request.can_read_body else {}
         except ValueError:
             raise web.HTTPBadRequest()
-        if (not isinstance(data, dict) or set(data) != {"licensed", "private"}
-                or data["licensed"] is not True or type(data["private"]) is not bool):
-            raise web.HTTPBadRequest(text="Explicit licence and diagnostics choices required")
-        profile = dict(data, display="off", defer_login=True)
-        if self.closing or self.current or (self.idle and self.idle.stop.is_set()) or (
-                self.profile and self.profile != profile):
+        if data != {}:
+            raise web.HTTPBadRequest(text="Supply operator choices only when creating a session")
+        if self.closing or self.current or (self.idle and self.idle.stop.is_set()):
             raise web.HTTPConflict(text="Station or standby already in use")
-        if not self.profile:
-            self.profile = profile
+        if not self.standby_enabled:
+            self.standby_enabled = True
             self.last_failure = None
             self.replenish()
         return web.json_response(self.standby_status(), status=202)
 
     async def disable(self):
-        self.profile = None
+        self.standby_enabled = False
         if self.retry:
             self.retry.cancel()
             self.retry = None
@@ -312,11 +323,10 @@ class Station:
             raise web.HTTPBadRequest(text="Invalid login options")
         if self.current or self.closing or (self.idle and self.idle.stop.is_set()):
             raise web.HTTPConflict(text="Station busy")
-        if self.profile:
-            if (self.standby_status()["state"] != "ready" or
-                    any(data.get(k) != v for k, v in self.profile.items())):
-                raise web.HTTPConflict(text="Matching login standby unavailable")
-            # No await between checking the profile and transferring ownership.
+        if self.standby_enabled:
+            if self.standby_status()["state"] != "ready" or not data.get("defer_login"):
+                raise web.HTTPConflict(text="Operator standby unavailable or deferred login required")
+            # Validate and transfer ownership without yielding.
             self.idle.claim(data)
             self.current, self.idle = self.idle, None
         else:

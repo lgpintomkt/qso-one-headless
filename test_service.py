@@ -105,7 +105,7 @@ class StationTest(unittest.IsolatedAsyncioTestCase):
         login = self.enterContext(patch("android.sign_in", new_callable=AsyncMock))
         self.enterContext(patch("android.verify_focus", new_callable=AsyncMock))
         self.enterContext(patch("android.form_xml", return_value="<hierarchy><node/></hierarchy>"))
-        self.enterContext(patch("android.shell", new_callable=AsyncMock))
+        self.enterContext(patch("android.shell", return_value="QSO_MIC_OK"))
         target = (None, "busy") if blocked else ((360, 974), None)
         self.enterContext(patch("ptt.check_target", return_value=target))
         command = self.enterContext(patch("transport.command_ok", return_value=True))
@@ -127,8 +127,10 @@ class StationTest(unittest.IsolatedAsyncioTestCase):
             if deferred:
                 self.enterContext(patch("android.login_screen", return_value=[{}, {}, {}]))
                 if standby:
+                    self.enterContext(patch("android.verify_licence_prompt"))
+                    self.enterContext(patch("android.advance_setup"))
                     response = await self.client.put("/v1/standby", headers=AUTH,
-                                                     json=dict(licensed=True, private=True))
+                                                     json={})
                     self.assertEqual(response.status, 202)
                     async with asyncio.timeout(2):
                         while (await (await self.client.get("/v1/station", headers=AUTH)).json())["standby"]["state"] != "ready":
@@ -824,9 +826,12 @@ class StandbyTest(unittest.IsolatedAsyncioTestCase):
     async def enable(self):
         self.enterContext(patch("android.shell"))
         self.enterContext(patch("android.verify_focus"))
+        self.verify = self.enterContext(patch("android.verify_licence_prompt"))
+        self.advance = self.enterContext(patch("android.advance_setup"))
+        self.grant = self.enterContext(patch("android.grant_microphone"))
         self.form = self.enterContext(patch("android.login_screen", return_value=[{}, {}, {}]))
         self.sign = self.enterContext(patch("android.sign_in"))
-        response = await self.client.put("/v1/standby", headers=AUTH, json=self.choices)
+        response = await self.client.put("/v1/standby", headers=AUTH, json={})
         self.assertEqual(response.status, 202)
 
     async def status_until(self, state):
@@ -843,12 +848,18 @@ class StandbyTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(first["busy"])
         self.assertFalse(first["login_ready"])
         self.assertNotIn("id", first["standby"])
+        self.assertTrue(self.prepare.await_args.kwargs["standby"])
+        self.assertNotIn("licensed", self.prepare.await_args.kwargs)
+        self.assertNotIn("private", self.prepare.await_args.kwargs)
+        self.advance.assert_not_awaited()
+        self.form.assert_not_awaited()
+        self.grant.assert_not_awaited()
         await asyncio.sleep(1.05)  # idle guest outlives the one-second test TTL
         ids = set()
         for i in range(2):
             await self.status_until("ready")
             self.assertEqual(self.prepare.await_count, i+1)
-            session = await self.create(**self.options)
+            session = await self.create(**dict(self.options, private=bool(i)))
             self.assertTrue(session["prewarmed"])
             self.assertNotIn(session["id"], ids)
             ids.add(session["id"])
@@ -866,30 +877,32 @@ class StandbyTest(unittest.IsolatedAsyncioTestCase):
                 await self.wait()
             self.assertEqual((await self.client.delete(self.path, headers=AUTH)).status, 204)
         self.sign.assert_awaited_once()
-        self.assertEqual(self.form.await_count, 4)
+        self.assertEqual(self.form.await_count, 2)
+        self.assertEqual(self.grant.await_count, 2)
+        self.assertEqual([c.kwargs["private"] for c in self.advance.await_args_list], [False, True])
         await self.status_until("disabled")
 
-    async def test_profile_and_early_claim(self):
-        for bad in ({}, dict(licensed=1, private=True), dict(self.choices, login=["x","y"])):
+    async def test_choices_and_early_claim(self):
+        for bad in (self.choices, dict(licensed=1, private=True), dict(self.choices, login=["x","y"])):
             self.assertEqual((await self.client.put("/v1/standby", headers=AUTH, json=bad)).status, 400)
         self.boot.clear()
         await self.enable()
         self.assertEqual((await self.client.post("/v1/sessions", headers=AUTH, json=self.options)).status, 409)
         self.boot.set()
         await self.status_until("ready")
-        for bad in ({}, dict(self.options, private=False), dict(self.options, defer_login=False)):
+        for bad in ({}, dict(self.options, defer_login=False)):
             self.assertEqual((await self.client.post("/v1/sessions", headers=AUTH, json=bad)).status, 409)
         self.assertEqual((await self.client.delete("/v1/standby", headers=AUTH)).status, 204)
         await asyncio.wait_for(self.closed.wait(), 1)
         self.sign.assert_not_awaited()
 
-    async def test_stale_form_fails_closed(self):
+    async def test_stale_prompt_fails_closed(self):
         await self.enable()
         await self.status_until("ready")
-        self.form.return_value = [{"text":"unexpected"}, {}, {}]
+        self.verify.side_effect = service.android.Problem("unexpected screen")
         await self.create(**self.options)
         await self.wait("failed")
         status = await self.status_until("retrying")
-        self.assertEqual(status["standby"]["last_failure"]["stage"], "Rechecking login form")
+        self.assertEqual(status["standby"]["last_failure"]["stage"], "Rechecking licence prompt")
         self.assertFalse(status["login_ready"])
         self.sign.assert_not_awaited()

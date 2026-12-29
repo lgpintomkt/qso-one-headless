@@ -759,40 +759,33 @@ screen. With no saved login, hidden prompts work as before. No plaintext
 storage fallback is provided. Deleting the local file does not change the
 account password or revoke an active session.
 
-## Persistent login standby (0.7.0)
+## Persistent standby (0.7.1)
 
-A trusted gateway can prepare one empty QSO One sign-in form before
-a session arrives. Keep the manager and backend running. The manager
-can also use HEADLESS_PREWARM=1 for Android boot. The authenticated API
-owns the application stage and replenishes it even with a cold manager.
+Keep the backend and manager running. HEADLESS_PREWARM=1 also allows the
+manager to boot a bare Android guest independently of application setup.
 
-1. After the operator authorizes ongoing preparation with their choices,
-   PUT /v1/standby with `{"licensed":true,"private":true}`. Use false for
-   private only when the operator chooses to include account diagnostics.
-   This request accepts no credentials, recording or radio options.
-2. Poll GET /v1/station for `standby.state`. Wait for `ready`. The top-level
-   busy and login_ready fields refer to a claimed session only. Preparation
-   reports its stage and timings separately. A failure reports the stage
-   and exception class in last_failure and retries preparation after 10 s.
-3. POST /v1/sessions with
+1. PUT /v1/standby with an empty JSON object. No operator data is accepted.
+   The service opens QSO One, handles the welcome screen and waits at
+   the unanswered amateur radio licence question. It checks the screen
+   every minute. This replaces the 0.7.0 PUT payload.
+2. Poll GET /v1/station for standby.state equal to ready. The standby
+   timings guest_s and prompt_s cover boot and arrival at that question.
+   No credentials, operator choices, microphone grant or media are needed.
+3. At session startup, obtain licence confirmation and the operator's
+   diagnostics preference. POST /v1/sessions with
    `{"display":"off","licensed":true,"private":true,"defer_login":true}`.
-   Add audio and ptt as appropriate for the station. While standby is
-   enabled, an early, competing or incompatible claim returns 409. Change
-   profiles by disabling standby and enabling it with the new choices.
-4. Start heartbeats as usual. Check the returned prewarmed flag. Wait for
-   the session's login_ready after a fresh form and focus check before
-   POSTing credentials to the session login endpoint. Session form_s
-   measures the handoff check from claim. The idle wait, boot and initial
-   setup are excluded. The 300 s login window starts after revalidation.
-5. DELETE the session on release. The used guest is discarded. The next
-   guest prepares in the background. A single station cannot serve another
-   user during cleanup and replenishment. No login or radio action repeats.
-6. DELETE /v1/standby stops application replenishment and releases an idle
-   guest. A claimed session remains active until released or expired.
-   A separately configured Android manager may still preboot a bare guest.
-   The application profile is in memory and must be set again after restart.
-
-Idle preparation uses the guest's configured permissions, requests that
-the guest stay awake on power and rechecks the form every minute. It does
-not start media. The gateway must verify each user's matching choices
-before claiming. Keep the bearer token on the gateway.
+   Set private to false only to include callsign and account in diagnostics.
+   Add audio and ptt as appropriate. Early or competing claims return 409.
+4. Start heartbeats. For a prewarmed claim, handoff_s measures the fresh
+   licence screen check. The guest then applies this session's choices.
+   Wait for login_ready before submitting credentials. Session form_s
+   includes these steps and excludes idle time and prewarming. The 300 s
+   sign-in window starts when the verified form is available.
+5. DELETE the session to release it. The guest is discarded and a fresh
+   one prepares automatically. No operator answers, login or radio actions
+   are replayed. A failed preparation retries after 10 seconds. Inspect
+   standby.last_failure for the stage and exception class.
+6. DELETE /v1/standby to disable replenishment and release an idle guest.
+   A claimed session remains active until released or expired. A separately
+   configured Android manager may still preboot a bare guest. Enable
+   application standby again after restarting the backend.

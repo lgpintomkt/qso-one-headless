@@ -106,3 +106,22 @@ class GuidedSetup(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await session.finish_setup(skip_mic=True))["screen"], name)
         self.assertEqual(steps, ["get_started", "skip_mic_test", "select:dmr",
                                  "defer_registration", "continue_ptt_tip", "skip_tour"])
+
+
+class NeutralStandby(unittest.IsolatedAsyncioTestCase):
+    async def test_no_operator_taps_before_claim(self):
+        xml = """<hierarchy><node package="com.qsoone.qso_one" class="android.view.View"
+        content-desc="Are you a licensed amateur radio operator?"/>
+        <node package="com.qsoone.qso_one" class="android.widget.Button" enabled="true"
+        clickable="true" bounds="[10,10][50,70]" content-desc="Yes, I'm licensed"/>
+        <node package="com.qsoone.qso_one" class="android.widget.Button"
+        content-desc="No, not yet"/></hierarchy>"""
+        with (patch("android.form_xml", return_value=xml),
+              patch("android.a.sleep", new_callable=AsyncMock),
+              patch("android.shell", return_value=" "+android.PKG+"/.MainActivity") as shell):
+            await android.advance_setup(AsyncMock(), standby=True, licensed=False, private=None, attempted=set())
+            await android.verify_licence_prompt()
+            self.assertFalse(any("input tap" in c.args[0] for c in shell.await_args_list))
+            await android.advance_setup(AsyncMock(), licensed=True, private=True, attempted=set())
+            self.assertEqual([c.args[0] for c in shell.await_args_list if "input tap" in c.args[0]],
+                             ["input tap 30 40"])

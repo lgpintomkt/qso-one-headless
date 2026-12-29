@@ -58,7 +58,7 @@ async def screen_png():
     return data
 
 
-def next_step(xml, licensed=False, private=None):
+def next_step(xml, licensed=False, private=None, *, inspect_licence=False):
     """Match one observed QSO One screen. Never interact with a form."""
     start, end = xml.find("<hierarchy"), xml.rfind("</hierarchy>")
     if start < 0 or end < start:
@@ -87,7 +87,7 @@ def next_step(xml, licensed=False, private=None):
         name = "Later"
     elif {"QSO One", "Amateur radio, reimagined."} <= titles and buttons.keys() == {"Get Started"}:
         name = "Get Started"
-    elif (licensed and "Are you a licensed amateur radio operator?" in titles
+    elif ((licensed or inspect_licence) and "Are you a licensed amateur radio operator?" in titles
           and buttons.keys() == {"Yes, I'm licensed", "No, not yet"}):
         name = "Yes, I'm licensed"
     elif (private is not None and {"Diagnostics", "Include my callsign and account"} <= titles
@@ -106,10 +106,28 @@ def next_step(xml, licensed=False, private=None):
     if bounds:
         x, y, r, b = map(int, bounds.groups())
         if r > x and b > y:
+            if inspect_licence and name == "Yes, I'm licensed":
+                return "licence", None
             return name.lower(), ((x + r) // 2, (y + b) // 2)
 
 
-async def prepare(notify, *, licensed=False, private=None, attempted=None):
+async def grant_microphone(notify):
+    if os.getenv("HEADLESS_MICROPHONE") == "1":
+        await notify("Setting QSO One microphone permission")
+        reply = await shell(f"pm grant {PKG} android.permission.RECORD_AUDIO"
+                            " && echo QSO_MIC_OK", 6)
+        if reply.strip() != "QSO_MIC_OK":
+            await notify("Android microphone permission unconfirmed")
+
+
+async def verify_licence_prompt():
+    step = next_step(await form_xml(seconds=12), inspect_licence=True)
+    if step != ("licence", None):
+        raise Problem("Expected licence prompt")
+    await verify_focus()
+
+
+async def prepare(notify, *, licensed=False, private=None, attempted=None, standby=False):
     await notify("Checking Android")
     try:
         for _ in range(10):
@@ -133,12 +151,8 @@ async def prepare(notify, *, licensed=False, private=None, attempted=None):
                                  else "unconfirmed")
             except (TimeoutError, OSError, Problem, a.IncompleteReadError):
                 notifications = "unconfirmed"
-        if os.getenv("HEADLESS_MICROPHONE") == "1":
-            await notify("Setting QSO One microphone permission")
-            reply = await shell(f"pm grant {PKG} android.permission.RECORD_AUDIO"
-                                " && echo QSO_MIC_OK", 6)
-            if reply.strip() != "QSO_MIC_OK":
-                await notify("Android microphone permission unconfirmed")
+        if not standby:
+            await grant_microphone(notify)
         await notify("Opening QSO One")
         result = await shell(f"am start -W -n {PKG}/.MainActivity", 30)
         if "Error" in result or "Exception" in result:
@@ -149,6 +163,11 @@ async def prepare(notify, *, licensed=False, private=None, attempted=None):
         ) from None
     if os.getenv("RELAY_DIALOG_PROBE") == "1" and os.getenv("HEADLESS_SETUP") != "1":
         return notifications  # Leave onboarding to the operator during a diagnostic session.
+    await advance_setup(notify, licensed=licensed, private=private, attempted=attempted, standby=standby)
+    return notifications
+
+
+async def advance_setup(notify, *, licensed, private, attempted, standby=False):
     await notify("Preparing your screen")
     guided = os.getenv("HEADLESS_SETUP") == "1"
     deadline = a.get_running_loop().time() + (48 if guided else 26)
@@ -160,7 +179,10 @@ async def prepare(notify, *, licensed=False, private=None, attempted=None):
                 break
             await a.sleep(.25 if guided else .6)
             xml = await form_xml(seconds=12 if guided else 6)
-            step = next_step(xml, licensed, private)
+            step = (next_step(xml, inspect_licence=True) if standby
+                    else next_step(xml, licensed, private))
+            if standby and step == ("licence", None):
+                return
             if not step or step[0] in seen:
                 from fast_reader import current
                 reader = current.get()
@@ -192,8 +214,6 @@ async def prepare(notify, *, licensed=False, private=None, attempted=None):
             await shell(f"input tap {x} {y}", 3)
         except (ET.ParseError, TimeoutError, OSError, Problem, a.IncompleteReadError):
             break
-
-    return notifications
 
 
 def login_form(xml):
