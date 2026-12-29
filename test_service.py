@@ -259,6 +259,40 @@ class StationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status, 503)
         self.assertFalse(self.started.is_set())
 
+    async def test_discovery_receive_only(self):
+        import console
+        from client import Session
+        from aiohttp import ClientSession
+        worker = await self.attach_worker()
+        await self.create(display="png", audio="relay")
+        key = (await worker.receive_json(timeout=1))["start"]
+        async with ClientSession(headers=AUTH) as http:
+            session = Session(http, str(self.client.make_url(self.path)))
+            viewer = console.Console(session, None, rx=True)
+            async with TestClient(TestServer(viewer.application())) as browser:
+                headers = {"Host": console.HOST}
+                self.assertEqual((await browser.get("/rx", headers=headers)).status, 401)
+                headers["X-Discovery"] = viewer.key
+                self.assertEqual((await browser.post("/rx", headers=headers)).status, 405)
+                task = asyncio.create_task(viewer.audio())
+                try:
+                    await worker.send_json({"session": key, "ready": True})
+                    for value in (0, 60):
+                        response = await browser.get("/rx", headers=headers)
+                        packet = bytes([value]) * 320
+                        async with asyncio.timeout(.4):
+                            while not self.worker.current.client:
+                                await asyncio.sleep(.005)
+                            await worker.send_bytes(key.encode() + packet)
+                            self.assertEqual(await response.content.readexactly(320), packet)
+                        response.close()
+                        self.assertFalse(task.done())
+                        self.assertFalse(viewer.end.is_set())
+                finally:
+                    viewer.end.set()
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+
     async def test_pcm_without_screen(self):
         worker = await self.attach_worker()
         await self.create(display="off", audio="pcm_s16le")

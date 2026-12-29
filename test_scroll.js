@@ -9,7 +9,7 @@ const elements = {live:{
 }};
 const calls=[];
 let now=0;
-const context={
+const context={window:{},
  document:{getElementById:id=>elements[id]??={}},
  history:{replaceState(){}},location:{hash:''},sessionStorage:{},
  performance:{now:()=>now},calls
@@ -39,3 +39,45 @@ assert(calls.every(c=>c.action==='swipe'));
 img.onpointerdown(event(420));img.onpointerup(event(420));
 assert.equal(calls[5].action,'tap');
 console.log('Scroll, momentum, drag cancellation and tap checks passed');
+
+// Run the actual Relay playback code against a simulated browser audio graph.
+async function testListen(){
+ const frames=[];
+ class AudioContext {
+  state='running'; currentTime=0;
+  async resume(){}
+  async close(){this.state='closed'}
+  createGain(){return {connect(){},disconnect(){}}}
+  createBuffer(channels,length,hz){
+   assert.deepEqual([channels,length,hz],[1,320,8000]);
+   const samples=new Float32Array(length);
+   frames.push(samples);
+   return {getChannelData:()=>samples};
+  }
+  createBufferSource(){return {connect(){},start(){}}}
+ }
+ const vm=require('node:vm');
+ vm.runInNewContext(require('node:fs').readFileSync(__dirname+'/worker/codec.js','utf8'),context);
+ let abort;
+ const chunks=[new Uint8Array(13),new Uint8Array(307+320).fill(127,307)];
+ Object.assign(context,{AudioContext,AbortController,fetch:async(url,{signal})=>{
+  assert.equal(url,'/rx');
+  return {ok:true,body:{getReader:()=>({read:async()=>{
+   if(chunks.length)return {value:chunks.shift()};
+   return new Promise(resolve=>{abort=signal;signal.onabort=()=>resolve({done:true})});
+  }})}};
+ }});
+ for(const stop of [elements.listen.onclick,context.window.onpagehide]){
+  const listening=elements.listen.onclick();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(frames.length,2);
+  assert(frames[0].every(x=>x===0)&&frames[1].every(x=>x===1));
+  assert(!abort.aborted);
+  stop();
+  await listening;
+  assert(abort.aborted);
+  assert.equal(elements.listen.textContent,'Listen');
+ }
+ console.log('Relay packet framing, playback, mute and page exit checks passed');
+}
+testListen().catch(error=>{console.error(error);process.exitCode=1});

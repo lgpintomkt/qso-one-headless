@@ -28,7 +28,7 @@ def valid(data):
 
 
 class Console:
-    def __init__(self, session, ws):
+    def __init__(self, session, ws, rx=False):
         self.session = session
         self.ws = ws
         self.key = secrets.token_urlsafe(32)
@@ -37,6 +37,47 @@ class Console:
         self.last = time.monotonic()
         self.image = None
         self.serial = 0
+        self.rx = rx
+        self.listeners = set()
+
+    async def audio(self):
+        # The lease owns the upstream socket. Browser refresh and mute must
+        # never close it (closing a station channel destroys the guest).
+        async with self.session.channel("audio") as source:
+            if await source.receive_str(timeout=55) != "ready":
+                raise RuntimeError("Audio bridge unavailable")
+            async for msg in source:
+                if msg.type != WSMsgType.BINARY or len(msg.data) != 320:
+                    raise RuntimeError("Invalid Relay audio frame")
+                for queue in self.listeners:
+                    if queue.full():
+                        queue.get_nowait()
+                    queue.put_nowait(msg.data)
+            raise RuntimeError("Audio bridge closed")
+
+    async def listen(self, request):
+        if not self.rx:
+            raise web.HTTPConflict(text="Audio disabled for this session.")
+        if len(self.listeners) >= 4:
+            raise web.HTTPServiceUnavailable(text="Too many listeners.")
+        queue = asyncio.Queue(5)
+        self.listeners.add(queue)
+        try:
+            stream = web.StreamResponse(headers={"Content-Type": "application/octet-stream",
+                                                 "Cache-Control": "no-store, no-transform",
+                                                 "X-Content-Type-Options": "nosniff"})
+            await stream.prepare(request)
+            while not self.end.is_set() and request.transport is not None:
+                try:
+                    packet = await asyncio.wait_for(queue.get(), 1)
+                except TimeoutError:
+                    continue
+                await asyncio.wait_for(stream.write(packet), 2)
+            return stream
+        except (ConnectionError, TimeoutError):
+            return stream
+        finally:
+            self.listeners.discard(queue)
 
     async def frames(self):
         while time.monotonic() - self.last < 1200:
@@ -54,16 +95,21 @@ class Console:
     async def handle(self, request):
         if request.host != HOST or request.headers.get("Origin", "http://" + HOST) != "http://" + HOST:
             raise web.HTTPForbidden()
+        if request.path == "/codec.js":
+            return web.FileResponse(Path(__file__).parent / "worker" / "codec.js")
         if request.path == "/":
             return web.Response(text=Path(__file__).with_name("console.html").read_text(),
                                 content_type="text/html", headers={
-                                    "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; "
+                                    "Content-Security-Policy": "default-src 'none'; script-src 'self' 'unsafe-inline'; "
                                     "style-src 'unsafe-inline'; connect-src 'self'; img-src blob:; frame-ancestors 'none'",
                                     "Referrer-Policy": "no-referrer"})
         if not secrets.compare_digest(request.headers.get("X-Discovery", "").encode(), self.key.encode()):
             raise web.HTTPUnauthorized()
         headers = {"Cache-Control": "no-store"}
+        if request.path == "/rx":
+            return await self.listen(request)
         if request.path == "/frame":
+            headers["X-Audio"] = "relay" if self.rx else "off"
             if not self.image or request.query.get("since") == str(self.serial):
                 return web.Response(status=204, headers=headers)
             return web.Response(body=self.image, content_type="image/png",
@@ -127,7 +173,7 @@ class Console:
 
     def application(self):
         app = web.Application(client_max_size=4096)
-        for path in ("/", "/frame", "/screen"):
+        for path in ("/", "/frame", "/screen", "/rx", "/codec.js"):
             app.router.add_get(path, self.handle, allow_head=False)
         for path in ("/input", "/end", "/hangup", "/onboarding", "/navigation"):
             app.router.add_post(path, self.handle)
@@ -137,20 +183,25 @@ class Console:
 async def run():
     if os.getenv("RELAY_DIALOG_PROBE") != "1":
         raise RuntimeError("Use the discovery Compose override")
-    async with station("http://127.0.0.1:8787", os.environ["HEADLESS_TOKEN"], display="png") as session:
+    options = {"audio": "relay"} if os.getenv("HEADLESS_RX") == "1" else {}
+    async with station("http://127.0.0.1:8787", os.environ["HEADLESS_TOKEN"], display="png", **options) as session:
         await session.ready()
         async with session.channel("control") as ws:
             if not (await ws.receive_json(timeout=10)).get("ready"):
                 raise RuntimeError("Control unavailable")
-            console = Console(session, ws)
-            runner = web.AppRunner(console.application(), access_log=None)
+            console = Console(session, ws, rx=bool(options))
+            runner = web.AppRunner(console.application(), access_log=None, shutdown_timeout=2, handler_cancellation=True)
             await runner.setup()
             try:
                 await web.TCPSite(runner, "0.0.0.0", 8789).start()
                 print("Private link — open in Windows, do not share or log:")
                 print("http://" + HOST + "/#" + console.key, flush=True)
-                await race(console.frames(), console.end.wait())
+                jobs = [console.frames(), console.end.wait()]
+                if console.rx:
+                    jobs.append(console.audio())
+                await race(*jobs)
             finally:
+                console.end.set()
                 await runner.cleanup()
 
 

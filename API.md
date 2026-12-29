@@ -236,7 +236,13 @@ for both startup and teardown with the normal guest manager running. Execute
 `docker compose exec -T backend python -u -B console.py` after startup.
 The override skips onboarding taps. Leave HEADLESS_NOTIFICATIONS=0 to inspect
 the initial prompt. Open the private link locally and never share it. The
-console uses the lease and PNG control channel, with no microphone or audio.
+console defaults to PNG control only. To enable receive audio at startup, run
+`docker compose exec -T -e HEADLESS_RX=1 backend python -u -B console.py`
+with the same Compose files. Select Listen after sign-in. Mute or refresh
+closes browser playback while the station continues draining Relay audio.
+The authenticated GET `/rx` stream carries 320-byte Relay packets. The
+peak shows absolute compressed sample values. Silence can be normal.
+Listening does not renew the idle timer or request a browser microphone.
 Control dpad now accepts BACK. Browser refresh keeps the guest. End session or
 20 minutes without input or inspection releases the lease. Inspect manually
 after each transition. Review fixtures before sharing. PNGs contain raw pixels.
