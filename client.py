@@ -33,7 +33,7 @@ class Session:
         if network not in ("dmr", "echolink"):
             raise ValueError("Unsupported initial network")
         steps = {"welcome": "get_started", "update": "defer_update",
-                 "microphone_setup": "skip_mic_test",
+                 "microphone_setup": "skip_mic_test", "microphone_complete": "finish_mic_test",
                  "initial_network_picker": "select:" + network,
                  "network_registration": "defer_registration",
                  "hardware_ptt_tip": "continue_ptt_tip", "screen_tour": "skip_tour"}
@@ -47,7 +47,7 @@ class Session:
                     return dict(screen=screen, permission=None, attempted=sent)
                 result = await self.microphone_test(recording)
                 sent.append("mic_test")
-                if result["result"] not in ("advanced", "continue_requested"):
+                if result["result"] not in ("advanced", "continue_requested", "finish_requested"):
                     return dict(screen=screen, permission=None, attempted=sent, microphone=result)
                 await asyncio.sleep(.8)
                 continue

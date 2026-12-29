@@ -126,7 +126,7 @@ async function progress(t){
   const p=await (await api('mic-progress')).json();
   if(testCapture!==t)return;
   showProgress(p);
-  if(p.phase==='playing')$('micStatus').textContent='Sending audio. Waiting for Android Continue…';
+  if(p.phase==='playing')$('micStatus').textContent='Sending audio. Waiting for QSO One to finish the test…';
   if(p.phase==='checking')$('micStatus').textContent='Upload received. Checking the Android screen…';
   if(p.phase==='warming')$('micStatus').textContent='Starting audio before the microphone test…';
  }catch{}

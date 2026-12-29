@@ -168,7 +168,7 @@ class Console:
                         result = await self.session.microphone_test(clip)
                     finally:
                         clip[:] = bytes(len(clip))
-                    if result["result"] in ("continue_requested", "advanced"):
+                    if result["result"] in ("continue_requested", "finish_requested", "advanced"):
                         await asyncio.sleep(.8)
                         result["setup"] = await self.session.finish_setup()
                     return web.json_response(result, headers=headers)

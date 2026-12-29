@@ -190,7 +190,7 @@ LABELS.update({PICKER, "update available", "later", "open download page", "get s
                "qso one", "are you a licensed amateur radio operator?", "yes, i'm licensed",
                "no, not yet", "diagnostics", "include my callsign and account", "privacy policy",
                "sign up", "sign in to your account", "forgot password?", "show password",
-               "start test", "test microphone", "start microphone test",
+               "finish", "start test", "test microphone", "start microphone test",
                "let's set up your microphone", "try again", "continue without a microphone",
                "i'll register later", "choose a different network", "i'm registered",
                "hardware ptt button users", "keep screen on", "skip", "pular", "ignorar"})
@@ -298,6 +298,9 @@ def classify(controls):
     if "diagnostics" in titles and "include my callsign and account" in titles:
         return "diagnostics", {}
     if "let's set up your microphone" in titles:
+        if len(buttons) == 1 and labels == {"finish"}:
+            add("finish_mic_test", "finish")
+            return "microphone_complete", actions
         if labels == {"try again", "continue without a microphone"}:
             add("skip_mic_test", "continue without a microphone")
         return "microphone_setup", actions

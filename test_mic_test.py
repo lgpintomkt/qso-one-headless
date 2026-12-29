@@ -97,3 +97,20 @@ class MicrophoneTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(p["tx"], 2*len(submitted))
         self.assertEqual(p["sourceEnergy"], 3*len(submitted))
         self.assertEqual(p["peak"], 25)
+
+    async def test_finish_after_playback_once(self):
+        done = page("Finish")
+        self.assertEqual(done["actions"], ["finish_mic_test"])
+        self.inspect.side_effect = [page(), done, done, done]
+        result = await mic_test.play(self.lease, bytes([50])*mic_test.SIZE)
+        self.assertEqual(result["result"], "finish_requested")
+        self.assertIsNone(await discovery.advance("finish_mic_test", self.lease.attempted_steps))
+        self.shell.assert_awaited_once_with("input tap 20 30", 3)
+
+    async def test_finish_changed_or_ambiguous(self):
+        for changed in (page("Finish", "Finish"), page("Finish", "Try again"), page()):
+            self.inspect.side_effect = [page("Finish"), changed]
+            result = await mic_test.play(self.lease, bytes([50])*mic_test.SIZE)
+            self.assertEqual(result["result"], "unknown")
+        self.shell.assert_not_awaited()
+        self.lease.voice.owner.send_bytes.assert_not_awaited()

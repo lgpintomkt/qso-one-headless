@@ -535,3 +535,13 @@ for 600 ms before tapping and continues during input. If an already running
 test expires while the clip plays, a newly observed Try again can be tapped
 once provided no start action was already attempted. A further retry screen
 ends playback. A new upload requires a new lease.
+
+### Microphone completion (0.5.7)
+
+The English microphone setup heading with a single enabled **Finish**
+button offers `finish_mic_test` on `microphone_complete`. POST /mic-test
+stops playback and rechecks the screen before tapping. A result of
+`finish_requested` means the tap was requested. Read the next screen
+to verify navigation. Session.finish_setup() and Discovery resume
+onboarding automatically and can handle this screen without a new clip.
+The action shares the once-per-lease guard with POST /onboarding.

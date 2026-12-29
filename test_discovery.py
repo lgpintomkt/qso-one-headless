@@ -83,6 +83,7 @@ class Inspection(unittest.IsolatedAsyncioTestCase):
                 ("Let’s set up your microphone", ["Try again", "Continue without a microphone"],
                  "skip_mic_test"),
                 ("EchoLink", ["I'll register later", "Choose a different network"], "defer_registration"),
+                ("Let’s set up your microphone", ["Finish"], "finish_mic_test"),
                 ("Hardware PTT button users", ["Continue"], "continue_ptt_tip"),
                 ("Keep screen on", ["Connect", "Next", "Skip"], "skip_tour")]:
             self.assertEqual(discovery.snapshot(self.page(title, *buttons))["actions"], [step])

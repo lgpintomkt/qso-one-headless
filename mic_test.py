@@ -30,6 +30,8 @@ def mode(report):
         return "unknown", None
     if report["screen"] == "initial_network_picker":
         return "advanced", None
+    if report["screen"] == "microphone_complete" and report["actions"] == ["finish_mic_test"]:
+        return "finish", None
     if report["screen"] != "microphone_setup":
         return "unknown", None
     controls = report["controls"]
@@ -60,12 +62,20 @@ async def tap(node):
     await android.shell(f"input tap {x} {y}", 3)
 
 
+async def finish(lease):
+    # Recheck the wizard after audio drains and share the onboarding replay guard.
+    result = await discovery.advance("finish_mic_test", lease.attempted_steps)
+    return "finish_requested" if result else "unknown"
+
+
 async def play(lease, clip):
     voice = lease.voice
     progress = lease.mic_progress = {"phase": "checking", "frames": 0}
     if "mic_playback" in lease.attempted_steps:
         raise web.HTTPConflict(text="Test already attempted")
     state, button = mode(await discovery.inspect_screen())
+    if state == "finish":
+        return {"result": await finish(lease), "frames": 0}
     if state not in ("start", "retry", "testing", "continue"):
         raise web.HTTPConflict(text="No matching microphone test")
     if not voice.ready or voice.worker.current is not voice or not voice.worker.online():
@@ -146,4 +156,6 @@ async def play(lease, clip):
         if state == "continue":
             await tap(button)
             state = "continue_requested"
+    if state == "finish":
+        state = await finish(lease)
     return {"result": state, "frames": sent}
