@@ -13,6 +13,22 @@ AUTH = {"Authorization": "Bearer " + TOKEN}
 
 
 class StationTest(unittest.IsolatedAsyncioTestCase):
+    async def test_setup_only(self):
+        import lifecycle
+        records = []
+        with patch("android.login_screen", return_value=True), patch("android.verify_focus"), \
+                patch("android.sign_in") as login, patch("radio.change") as change, \
+                patch("mic_test.play") as playback:
+            await lifecycle.setup_only(str(self.client.make_url("/")).rstrip("/"), TOKEN, True,
+                                       emit=lambda stage, **kw: records.append((stage, kw)))
+            self.assertTrue(records[0][1]["login_ready"])
+            self.assertGreaterEqual(records[0][1]["setup_s"], 0)
+            self.assertEqual(records[-1][0], "Station released")
+            login.assert_not_awaited()
+            change.assert_not_awaited()
+            playback.assert_not_awaited()
+            self.assertIsNone(self.worker.current)
+
     async def test_deferred_login(self):
         self.boot.clear()
         form = self.enterContext(patch("android.login_screen", return_value=True))

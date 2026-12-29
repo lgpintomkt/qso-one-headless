@@ -193,14 +193,34 @@ def cause(error):
     return type(error).__name__
 
 
+async def setup_only(base, token, private, emit=report):
+    """Stop before credentials, audio, calibration or any radio operation."""
+    async with station(base, token, display="off", licensed=True, private=private,
+                       defer_login=True) as session:
+        try:
+            await session.wait_login()
+        finally:
+            status = await session.status()
+            times = status.get("timings", {})
+            duration = (round(times["form_s"] - times["guest_s"], 3)
+                        if "form_s" in times and "guest_s" in times else None)
+            emit("Setup benchmark", login_ready=status.get("login_ready", False),
+                 setup_s=duration, timings=times)
+    require(not (await overview(base, token))["busy"], "Station still occupied")
+    emit("Station released")
+
+
 if __name__ == "__main__":
     try:
         require(not sys.stdin.isatty(), "Use the WSL launcher")
         base = "http://127.0.0.1:8787"
         token = os.environ["HEADLESS_TOKEN"]
-        if sys.argv[1:] == ["--prepare"]:
+        if sys.argv[1:] in (["--prepare"], ["--setup-only"]):
             require(os.getenv("HEADLESS_PRIVATE") in ("0", "1") and
                     os.getenv("HEADLESS_LICENSED") == "1", "Explicit choices required")
+            if sys.argv[1:] == ["--setup-only"]:
+                asyncio.run(setup_only(base, token, os.environ["HEADLESS_PRIVATE"] == "1"))
+                sys.exit(0)
             asyncio.run(exercise(base, token, login=None, recording=bytearray(), licensed=True,
                                  private=os.environ["HEADLESS_PRIVATE"] == "1", input_reader=read_input))
         else:

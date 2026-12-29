@@ -1,10 +1,15 @@
 import java.io.DataOutputStream;
+import java.io.FileDescriptor;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 
 // A single shell-owned UiAutomation connection for one disposable guest.
 // No socket or input injection. Requests and replies use the private ADB pipe.
 public final class SetupReader {
+    // Negative frame lengths are fixed, non-sensitive failure categories.
+    private static int failure;
     private static Object get(Object target, String method) throws Exception {
         return target.getClass().getMethod(method).invoke(target);
     }
@@ -17,10 +22,13 @@ public final class SetupReader {
     }
 
     private static void visit(Object node, StringBuilder xml, int depth) throws Exception {
+        failure = -4;
         if (depth > 48 || xml.length() > 500000) throw new IllegalStateException();
         if (depth > 0 && !Boolean.TRUE.equals(get(node, "isVisibleToUser"))) return;
+        failure = -3;
         String pkg = String.valueOf(get(node, "getPackageName"));
         if (!"com.qsoone.qso_one".equals(pkg)) throw new IllegalStateException();
+        failure = -5;
         xml.append("<node");
         attr(xml, "package", pkg);
         attr(xml, "class", get(node, "getClassName"));
@@ -34,13 +42,16 @@ public final class SetupReader {
                                         "Selected", "Checkable", "Checked", "Scrollable"}) {
             attr(xml, prop.toLowerCase(java.util.Locale.ROOT), get(node, "is" + prop));
         }
+        failure = -6;
         Class<?> rect = Class.forName("android.graphics.Rect");
         Object bounds = rect.getConstructor().newInstance();
         node.getClass().getMethod("getBoundsInScreen", rect).invoke(node, bounds);
         attr(xml, "bounds", get(bounds, "toShortString"));
         xml.append('>');
+        failure = -7;
         int count = (Integer)get(node, "getChildCount");
         for (int i=0; i<count; i++) {
+            failure = -7;
             Object child = node.getClass().getMethod("getChild", int.class).invoke(node, i);
             if (child == null) throw new IllegalStateException();
             visit(child, xml, depth+1);
@@ -76,17 +87,25 @@ public final class SetupReader {
                     cache = client.getMethod("getInstance").invoke(null);
                     clear = client.getMethod("clearCache");
                 }
-                DataOutputStream output = new DataOutputStream(System.out);
+                DataOutputStream output = new DataOutputStream(new FileOutputStream(FileDescriptor.out));
+                FileInputStream input = new FileInputStream(FileDescriptor.in);
                 output.writeInt(0x51534f31);
                 output.flush();
-                while (System.in.read() == 'R') {
-                    if (Boolean.FALSE.equals(clear.invoke(cache))) throw new IllegalStateException();
-                    Object root = get(automation, "getRootInActiveWindow");
-                    StringBuilder xml = new StringBuilder("<hierarchy>");
-                    visit(root, xml, 0);
-                    byte[] data = xml.append("</hierarchy>").toString().getBytes(StandardCharsets.UTF_8);
-                    output.writeInt(data.length);
-                    output.write(data);
+                while (input.read() == 'R') {
+                    try {
+                        failure = -1;
+                        if (Boolean.FALSE.equals(clear.invoke(cache))) throw new IllegalStateException();
+                        failure = -2;
+                        Object root = get(automation, "getRootInActiveWindow");
+                        if (root == null) throw new IllegalStateException();
+                        StringBuilder xml = new StringBuilder("<hierarchy>");
+                        visit(root, xml, 0);
+                        byte[] data = xml.append("</hierarchy>").toString().getBytes(StandardCharsets.UTF_8);
+                        output.writeInt(data.length);
+                        output.write(data);
+                    } catch (Exception unavailable) {
+                        output.writeInt(failure);
+                    }
                     output.flush();
                 }
             } finally {

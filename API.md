@@ -721,3 +721,19 @@ fast_reads and reader_fallback. On runtime failure, reader_failure_stage indicat
 the last stage reached and legacy_reads counts subsequent setup inspections.
 Measure form_s minus guest_s and ready_s minus submit_s separately.
 Compare repeat runs on the same station and with the same clip.
+
+### Setup benchmark (0.6.3)
+
+The launcher’s setup mode ends at the verified sign-in screen. It still
+requires a disposable guest and explicit licence and diagnostics choices.
+It disables microphone permission, DMR and PTT, requests no audio, and
+releases the lease without requesting credentials. The Setup benchmark
+record reports setup_s from guest handoff to form readiness.
+
+The reader uses raw stdin and stdout descriptors. A transient cache,
+missing root, unexpected package or incomplete child read can trigger up
+to four additional inspections within the read timeout. No input is repeated.
+Only complete QSO One trees are accepted. Check reader_rechecks, fast_reads,
+legacy_reads and reader_fallback. If the reader falls back, reader_failure_stage
+locates the last operation, and reader_error distinguishes timeout, EOF,
+I/O and invalid responses. No exception messages or screen contents are logged.

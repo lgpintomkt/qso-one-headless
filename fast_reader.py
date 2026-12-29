@@ -12,6 +12,10 @@ current = contextvars.ContextVar("setup_reader", default=None)
 DEX = Path(__file__).with_name("reader") / "classes.dex"
 
 
+ERRORS = {-1: "cache", -2: "root", -3: "package", -4: "visibility",
+          -5: "attributes", -6: "bounds", -7: "child"}
+
+
 class Reader:
     def __init__(self, timings):
         self.timings = timings
@@ -44,10 +48,21 @@ class Reader:
             async with asyncio.timeout(7 if not self.writer else 3):
                 if not self.writer:
                     await self.open()
-                self.stage = "snapshot"
-                self.writer.write(b"R")
-                await self.writer.drain()
-                length = int.from_bytes(await self.reader.readexactly(4), "big")
+                for attempt in range(5):
+                    self.stage = "snapshot"
+                    self.writer.write(b"R")
+                    await self.writer.drain()
+                    length = int.from_bytes(await self.reader.readexactly(4), "big", signed=True)
+                    if length >= 0:
+                        break
+                    self.stage = ERRORS.get(length, "protocol")
+                    if length not in (-1, -2, -3, -7) or attempt == 4:
+                        raise ValueError()
+                    # A transitioning window can momentarily have no root or
+                    # incomplete children. Repeat only the read, never input.
+                    self.timings["reader_rechecks"] = self.timings.get("reader_rechecks", 0) + 1
+                    await asyncio.sleep(.2)
+                self.stage = "frame"
                 if not 1 <= length <= 2**20:
                     raise ValueError()
                 text = (await self.reader.readexactly(length)).decode()
@@ -58,7 +73,10 @@ class Reader:
                     raise ValueError()
                 self.timings["fast_reads"] = self.timings.get("fast_reads", 0) + 1
                 return text
-        except (OSError, EOFError, ValueError, ET.ParseError, android.Problem):
+        except (OSError, EOFError, ValueError, ET.ParseError, android.Problem) as exc:
+            self.timings["reader_error"] = ("timeout" if isinstance(exc, TimeoutError) else
+                                            "eof" if isinstance(exc, EOFError) else
+                                            "io" if isinstance(exc, OSError) else "invalid")
             self.timings["reader_fallback"] = True
             self.timings["reader_failure_stage"] = self.stage
             await self.close()

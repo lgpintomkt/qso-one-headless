@@ -13,6 +13,35 @@ import fast_reader
 
 
 class ReadTests(unittest.IsolatedAsyncioTestCase):
+    async def test_transient_and_permanent(self):
+        r = asyncio.StreamReader()
+        xml = f'<hierarchy><node package="{android.PKG}"/></hierarchy>'.encode()
+        r.feed_data((-2).to_bytes(4, "big", signed=True) + len(xml).to_bytes(4, "big") + xml)
+        r.feed_data((-5).to_bytes(4, "big", signed=True))
+        r.feed_eof()
+        stats = {}
+        reader = fast_reader.Reader(stats)
+        reader.reader, reader.writer = r, MagicMock()
+        reader.writer.drain = AsyncMock()
+        self.assertEqual(await reader.read(), xml.decode())
+        self.assertEqual(stats["reader_rechecks"], 1)
+        self.assertIsNone(await reader.read())
+        self.assertEqual(stats["reader_failure_stage"], "attributes")
+        self.assertTrue(reader.disabled)
+
+    async def test_changed_package_bounded(self):
+        r = asyncio.StreamReader()
+        r.feed_data((-3).to_bytes(4, "big", signed=True)*5)
+        r.feed_eof()
+        stats = {}
+        reader = fast_reader.Reader(stats)
+        reader.reader, reader.writer = r, MagicMock()
+        reader.writer.drain = AsyncMock()
+        self.assertIsNone(await reader.read())
+        self.assertEqual(stats["reader_rechecks"], 4)
+        self.assertEqual(stats["reader_failure_stage"], "package")
+        self.assertTrue(reader.disabled)
+
     async def test_private_stream(self):
         reader = asyncio.StreamReader()
         writer = MagicMock()
