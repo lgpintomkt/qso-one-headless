@@ -265,7 +265,7 @@ class StationTest(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(.005)
         self.enterContext(patch("android.verify_focus", new_callable=AsyncMock))
         self.enterContext(patch("android.form_xml", return_value="<hierarchy><node/></hierarchy>"))
-        self.enterContext(patch("ptt.target", return_value=(360, 974)))
+        self.enterContext(patch("ptt.check_target", return_value=((360, 974), None)))
         self.command = self.enterContext(patch("transport.command_ok", return_value=True))
         return worker
 
@@ -378,6 +378,33 @@ class StationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await ws.receive_json(timeout=1), {"result": "cancelled"})
         self.command.assert_not_awaited()
         await ws.close()
+
+    async def test_ptt_transient_dump(self):
+        await self.prepare_ptt()
+        with patch("android.form_xml", side_effect=["", "<hierarchy><node/></hierarchy>"]) as dump:
+            ws = await self.ws("ptt?talkgroup=268401")
+            self.assertIn("ready", await ws.receive_json(timeout=1))
+            self.assertEqual(dump.await_count, 2)
+            await ws.close()
+        self.command.assert_not_awaited()
+
+    async def test_ptt_missing_twice(self):
+        await self.prepare_ptt()
+        with patch("android.form_xml", side_effect=["", "<partial"]) as dump:
+            ws = await self.ws("ptt?talkgroup=268401")
+            self.assertEqual(await ws.receive_json(timeout=1), {"result":"blocked","reason":"missing_dump"})
+            self.assertEqual(dump.await_count, 2)
+            await ws.close()
+        self.command.assert_not_awaited()
+
+    async def test_ptt_block_no_retry(self):
+        await self.prepare_ptt()
+        with patch("ptt.check_target", return_value=(None, "not_listening")) as check:
+            ws = await self.ws("ptt?talkgroup=268401")
+            self.assertEqual(await ws.receive_json(timeout=1), {"result":"blocked","reason":"not_listening"})
+            check.assert_called_once()
+            await ws.close()
+        self.command.assert_not_awaited()
 
     async def test_ptt_stale(self):
         await self.prepare_ptt()

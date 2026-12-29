@@ -424,7 +424,7 @@ Open the bearer-authenticated session WebSocket `/ptt?talkgroup=268401`
 on the station API. The Discovery proxy keeps the bearer token server-side.
 The endpoint checks the English BrandMeister listening panel, requested
 active group, selected PTT mode and unique foreground TX button. Inspection
-can take up to 23 seconds. During this operation conflicting input and
+can take up to 43 seconds including one reread for an empty or malformed dump. During this operation conflicting input and
 radio actions are blocked. No coordinates are supplied by the client.
 
 1. Wait for `{"ready":"<nonce>","talkgroup":268401}`. Check the group.
@@ -545,3 +545,15 @@ stops playback and rechecks the screen before tapping. A result of
 to verify navigation. Session.finish_setup() and Discovery resume
 onboarding automatically and can handle this screen without a new clip.
 The action shares the once-per-lease guard with POST /onboarding.
+
+
+### PTT preparation diagnostics (0.5.8)
+
+A blocked WebSocket preparation includes a reason such as
+`{"result":"blocked","reason":"not_listening"}`. Screen reasons are
+missing_dump, focus_lost, panel_unverified, group_mismatch, hangup_unavailable,
+ptt_mode_unselected, not_listening, tx_unverified, tx_disabled,
+directory_unverified and control_overlap. Station reasons are lease_inactive,
+audio_unavailable, bridge_offline and input_busy. A valid but rejected
+screen stops immediately. Only an unusable hierarchy gets a second read.
+No input or microphone packets are sent during preparation.

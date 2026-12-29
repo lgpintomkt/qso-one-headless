@@ -14,54 +14,91 @@ MAX_SECONDS = 30
 
 
 def target(tree, group):
+    return check_target(tree, group)[0]
+
+
+def check_target(tree, group):
     state = radio.call_panel(tree)
-    if not state or state.talkgroup != group or "disconnect" not in state.targets:
-        return None
+    if not state or state.name != "dmr_connected":
+        return None, "panel_unverified"
+    if state.talkgroup != group:
+        return None, "group_mismatch"
+    if "disconnect" not in state.targets:
+        return None, "hangup_unavailable"
     nodes = list(tree.iter("node"))
     parents = {child: parent for parent in tree.iter() for child in parent}
     buttons = [n for n in nodes if radio.button(n)]
     panel = parents[next(n for n in buttons if radio.desc(n) == "disconnect")]
     modes = [n for n in panel.iter("node") if radio.desc(n) == "ptt" and radio.button(n)]
     if len(modes) != 1 or modes[0].get("selected") != "true":
-        return None
+        return None, "ptt_mode_unselected"
     if not any(radio.desc(n).startswith("listening") for n in panel):
-        return None
+        return None, "not_listening"
     tx = [n for n in buttons if radio.desc(n) == "push to talk tx push to talk"]
     if len(tx) != 1 or parents[tx[0]] is not parents[panel] or len(tx[0]):
-        return None
-    x, y = android.target(tx[0])
+        return None, "tx_unverified"
+    try:
+        x, y = android.target(tx[0])
+    except android.Problem:
+        return None, "tx_disabled"
     # Flutter keeps directory controls behind the call. Exempt only the
     # verified directory subtree, never a dialog or another foreground button.
     directory = parents[next(n for n in buttons if radio.desc(n) == "my tgs")]
     if parents.get(parents.get(directory)) is not parents[panel] or directory is panel:
-        return None
+        return None, "directory_unverified"
     background = set(directory.iter("node"))
     for n in nodes:
         if n is tx[0] or n in background or n.get("clickable") != "true":
             continue
         box = radio.bounds(n)
         if not box or (box[0] <= x < box[2] and box[1] <= y < box[3]):
-            return None
-    return x, y
+            return None, "control_overlap"
+    return (x, y), None
+
+
+def unavailable_reason(lease):
+    voice = lease.voice
+    if (lease.state != "ready" or lease.stop.is_set()
+            or asyncio.get_running_loop().time() >= lease.deadline):
+        return "lease_inactive"
+    if not voice or not voice.ready or voice.worker.current is not voice or voice.lost.is_set():
+        return "audio_unavailable"
+    if not voice.worker.online():
+        return "bridge_offline"
+    if lease.touch.last:
+        return "input_busy"
+    return None
 
 
 def available(lease):
-    voice = lease.voice
-    return (lease.state == "ready" and not lease.stop.is_set()
-            and asyncio.get_running_loop().time() < lease.deadline
-            and voice and voice.ready and voice.worker.online()
-            and voice.worker.current is voice and not voice.lost.is_set()
-            and not lease.touch.last)
+    return unavailable_reason(lease) is None
+
+
+async def preflight(lease, group):
+    for attempt in range(2):
+        await android.verify_focus()
+        xml = await android.form_xml(seconds=15)
+        await android.verify_focus()
+        try:
+            tree = radio.parse_dump(xml)
+        except radio.MissingDump:
+            if attempt:
+                return None, "missing_dump"
+            await asyncio.sleep(.25)
+            continue
+        point, reason = check_target(tree, group)
+        return point, reason or unavailable_reason(lease)
 
 
 async def gesture(ws, lease, group):
-    async with asyncio.timeout(23):
-        await android.verify_focus()
-        tree = radio.parse_dump(await android.form_xml(seconds=15))
-        point = target(tree, group)
-        if not point or not available(lease):
-            return "blocked"
-        await android.verify_focus()
+    async with asyncio.timeout(43):
+        try:
+            point, reason = await preflight(lease, group)
+        except android.FocusLost:
+            reason = "focus_lost"
+        if reason:
+            await ws.send_json({"result": "blocked", "reason": reason})
+            return None
     nonce = secrets.token_urlsafe(16)
     async with asyncio.timeout(ARM_SECONDS):
         await ws.send_json({"ready": nonce, "talkgroup": group})
@@ -128,7 +165,7 @@ async def serve(request, lease):
                 result = "timeout"
             except (android.Problem, ValueError, TypeError, OSError, asyncio.IncompleteReadError):
                 result = "interrupted"
-        if not ws.closed:
+        if result is not None and not ws.closed:
             await ws.send_json({"result": result})
     finally:
         lease.channels.pop("ptt", None)

@@ -272,7 +272,7 @@ $('prepare').onclick=async()=>{
      t.pipe.capture(stream);
     }else if(msg.pressed&&t.pressed){
      $('txstate').textContent='PTT pressed on TG '+group+'. Release to stop.';
-    }else {t.done=true;finish(t,'PTT '+(msg.result||'stopped')+'. Check Android.')}
+    }else {t.done=true;finish(t,'PTT '+(msg.result||'stopped')+(msg.reason?' ('+msg.reason+')':'')+'. Check Android.')}
    }catch{finish(t,'PTT interrupted. Check Android.')}
   };
  }catch{finish(t,'Microphone or PTT unavailable.')}
