@@ -16,7 +16,7 @@ import ptt
 import mic_test
 
 SOCKET = "/run/qso-one-headless/guest.sock"
-VERSION = "0.5.9"
+VERSION = "0.5.10"
 BOOT_SECONDS = int(os.getenv("HEADLESS_BOOT_SECONDS", "360"))
 if not 60 <= BOOT_SECONDS <= 900:
     raise ValueError("HEADLESS_BOOT_SECONDS must be between 60 and 900")
@@ -248,7 +248,8 @@ class Station:
         if (lease.state != "ready" or lease.stop.is_set() or lease.guard.locked()
                 or lease.touch.last or "media" in lease.channels or "radio" in lease.channels
                 or asyncio.get_running_loop().time() >= lease.deadline):
-            raise web.HTTPConflict(text="Station not available for inspection")
+            headers = {"X-Mic-Conflict": "station_busy"} if test else None
+            raise web.HTTPConflict(text="Station not available for inspection", headers=headers)
         lease.channels["radio"] = asyncio.current_task()
         try:
             async with lease.guard, asyncio.timeout(150 if test else 90 if change else 23):
@@ -260,6 +261,17 @@ class Station:
                             report = await mic_test.play(lease, clip)
                             lease.mic_progress["phase"] = report["result"]
                             return web.json_response({**report, "progress": lease.mic_progress})
+                        except web.HTTPConflict as error:
+                            reason = {
+                                "Test already attempted": "already_attempted",
+                                "Microphone screen changed": "screen_changed",
+                                "Unrecognized microphone controls": "controls_unrecognized",
+                                "Audio bridge unavailable": "bridge_unavailable",
+                                "Station unavailable": "station_interrupted",
+                            }.get(error.text, "conflict")
+                            error.headers["X-Mic-Conflict"] = reason
+                            error.headers["X-Mic-Frames"] = str(lease.mic_progress.get("frames", 0))
+                            raise
                         finally:
                             clip[:] = bytes(len(clip))
                             if lease.mic_progress["phase"] in ("uploading", "checking", "warming", "playing"):

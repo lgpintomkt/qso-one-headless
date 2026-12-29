@@ -13,6 +13,21 @@ AUTH = {"Authorization": "Bearer " + TOKEN}
 
 
 class StationTest(unittest.IsolatedAsyncioTestCase):
+    async def test_mic_conflict_diagnostics(self):
+        import lifecycle
+        from client import Session
+        from aiohttp import ClientSession, ClientResponseError
+        await self.prepare_ptt()
+        with patch.dict("os.environ", HEADLESS_MICROPHONE="1"), patch(
+                "discovery.inspect_screen", return_value=dict(application="qso_one", screen="login")):
+            async with ClientSession(headers=AUTH, raise_for_status=True) as http:
+                client = Session(http, str(self.client.make_url(self.path)))
+                with self.assertRaises(ClientResponseError) as caught:
+                    await client.microphone_test(bytes([40])*320000)
+                self.assertEqual(lifecycle.cause(caught.exception),
+                                 "HTTP 409 at mic-test screen_changed frames=0")
+                self.command.assert_not_awaited()
+
     async def lifecycle_case(self, *, blocked=False, absent=False):
         import lifecycle
         import radio

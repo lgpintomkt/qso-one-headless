@@ -17,6 +17,28 @@ def page(*names):
 
 
 class MicrophoneTest(unittest.IsolatedAsyncioTestCase):
+    async def test_pending_wizard(self):
+        self.inspect.side_effect = [page("Unrecognized"), page("Try again", "Continue without a microphone"),
+                                    page("Finish"), page("Finish")]
+        result = await mic_test.play(self.lease, bytes([40])*mic_test.SIZE)
+        self.assertEqual(result["result"], "finish_requested")
+        self.assertEqual(self.shell.await_count, 2)
+
+    async def test_persistent_unknown_controls(self):
+        self.inspect.return_value = page("Unrecognized")
+        with self.assertRaises(web.HTTPConflict):
+            await mic_test.play(self.lease, bytes([40])*mic_test.SIZE)
+        self.assertEqual(self.inspect.await_count, 4)
+        self.lease.voice.owner.send_bytes.assert_not_awaited()
+        self.shell.assert_not_awaited()
+
+    async def test_already_advanced(self):
+        self.inspect.return_value = dict(application="qso_one", screen="initial_network_picker")
+        result = await mic_test.play(self.lease, bytes([40])*mic_test.SIZE)
+        self.assertEqual(result, dict(result="advanced", frames=0))
+        self.lease.voice.owner.send_bytes.assert_not_awaited()
+        self.shell.assert_not_awaited()
+
     def setUp(self):
         voice = SimpleNamespace(ready=True, lost=asyncio.Event(), owner=AsyncMock())
         voice.worker = SimpleNamespace(current=voice, online=lambda: True)

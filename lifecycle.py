@@ -150,6 +150,14 @@ def cause(error):
         suffix = " at " + action if action in {
             "sessions", "connect", "state", "ptt", "screen", "mic-test", "onboarding", "hangup", "audio"
         } else ""
+        if action == "mic-test" and error.status == 409 and error.headers:
+            reason = error.headers.get("X-Mic-Conflict")
+            if reason in {"station_busy", "already_attempted", "screen_changed",
+                          "controls_unrecognized", "bridge_unavailable", "station_interrupted"}:
+                suffix += " " + reason
+            frames = error.headers.get("X-Mic-Frames", "")
+            if frames.isascii() and frames.isdecimal() and len(frames) <= 4:
+                suffix += " frames=" + frames
         return "HTTP " + str(error.status) + suffix
     return type(error).__name__
 

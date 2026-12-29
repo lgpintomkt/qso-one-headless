@@ -68,16 +68,36 @@ async def finish(lease):
     return "finish_requested" if result else "unknown"
 
 
+async def initial_mode(progress):
+    # The headless client arrives much earlier than a manual recording.
+    # Only re-read an unsettled wizard. Never repeat an input or replay a POST.
+    for attempt in range(4):
+        report = await discovery.inspect_screen()
+        state, button = mode(report)
+        if state != "unknown":
+            return state, button
+        if report["application"] != "qso_one" or report["screen"] not in (
+                "microphone_setup", "microphone_complete"):
+            raise web.HTTPConflict(text="Microphone screen changed")
+        controls = report.get("controls", ())
+        if any(n.get("password") == "true" or n["class"] == "EditText" for n in controls):
+            raise web.HTTPConflict(text="Microphone screen changed")
+        progress["checks"] = attempt + 1
+        if attempt < 3:
+            await asyncio.sleep(1)
+    raise web.HTTPConflict(text="Unrecognized microphone controls")
+
+
 async def play(lease, clip):
     voice = lease.voice
     progress = lease.mic_progress = {"phase": "checking", "frames": 0}
     if "mic_playback" in lease.attempted_steps:
         raise web.HTTPConflict(text="Test already attempted")
-    state, button = mode(await discovery.inspect_screen())
+    state, button = await initial_mode(progress)
+    if state == "advanced":
+        return {"result": "advanced", "frames": 0}
     if state == "finish":
         return {"result": await finish(lease), "frames": 0}
-    if state not in ("start", "retry", "testing", "continue"):
-        raise web.HTTPConflict(text="No matching microphone test")
     if not voice.ready or voice.worker.current is not voice or not voice.worker.online():
         raise web.HTTPConflict(text="Audio bridge unavailable")
     lease.attempted_steps.add("mic_playback")

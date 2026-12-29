@@ -595,3 +595,15 @@ pulseaudio-utils. The first line is a JSON object with login, licensed
 and private. Exactly 40 s of 8 kHz mono signed Relay bytes follow, then
 EOF. No file, gain adjustment, Discovery UI or physical device is needed.
 Do not redirect the capture to disk or log its output.
+
+### Microphone conflict diagnostics (0.5.10)
+
+A 409 from /mic-test includes X-Mic-Conflict. Values distinguish station_busy,
+already_attempted, screen_changed, controls_unrecognized, bridge_unavailable,
+station_interrupted and conflict. X-Mic-Frames, when present, counts 40 ms
+packets sent to the bridge. It does not confirm Android heard those packets.
+The client reports only known codes and numeric counts. Never retry a POST
+automatically. Before playback, the station can re-read the same ambiguous
+microphone wizard up to three more times. It sends no input during that wait.
+If the initial network picker has already appeared, setup continues without
+sending the recording.
