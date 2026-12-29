@@ -192,7 +192,7 @@ the sudo --preserve-env list. Confirm experimental_dmr on /v1/capabilities.
 - Python equivalents are `await session.state()`, `await session.connect_dmr(268)`
   and `await session.disconnect()`. Continue renewing the lease throughout.
 
-The directory must show DMR, BrandMeister, Talkgroups, Disconnected and
+The original directory layout must show DMR, BrandMeister, Talkgroups, Disconnected and
 a unique enabled leaf button labeled TG 268 or Talkgroup 268 (substitute
 the destination). The connected view must show DMR, BrandMeister, Connected,
 one identified group and a Disconnect button. Switching groups requires
@@ -320,8 +320,7 @@ when exactly one choice is selected. Null means unconfirmed.
 
 Visible talkgroups now include distinct numeric IDs from nested Connect to
 rows with a scan control. This includes partially visible rows. Their names,
-search text and scan controls are not exported by the radio adapter. These
-rows do not create tap targets. Until a connected view can be verified,
+search text and scan controls are not exported by the radio adapter. See 0.5.0 below for eligible row targets. Until a connected view can be verified,
 connection remains unknown and talkgroup remains null on this directory.
 
 ### Verified group hangup (0.4.6)
@@ -370,3 +369,23 @@ BrandMeister On, no active group and no call controls confirm the UI
 transition. The old row may be offscreen. Its recent activity count and
 highlight do not imply an active call. Reading the directory outside this
 transition still reports unknown connection state. No extra tap is sent.
+
+### Connect from BrandMeister My TGs (0.5.0)
+
+Enable HEADLESS_DMR=1 for the backend. On the English DMR directory with
+BrandMeister On, My TGs and Group selected, leave search empty and unfocused.
+GET /state lists visible_talkgroups and the subset connectable_talkgroups.
+The latter describes UI eligibility only. The API still requires the action flag.
+
+POST /v1/sessions/{id}/connect with JSON
+`{"network":"dmr","server":"brandmeister","talkgroup":268401}`.
+The full row must be inside the scroll viewport and match the observed
+three-child layout. The antenna is an inferred point in the Connect to row
+beside the favourite icon. It has no separate accessibility node. Changing
+layouts, clipped rows, overlapping controls and ambiguous IDs can block a tap.
+
+Two matching reads precede one tap. Two observations of the requested call
+panel confirm the UI transition. Provider On alone cannot confirm it. A
+different active group stops the operation. On an uncertain result inspect
+before any further input. Never auto-retry a connection request. No PTT,
+provider change, search, scroll or talkgroup creation is performed.

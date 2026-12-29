@@ -33,6 +33,7 @@ class Screen:
             "network": "dmr" if self.name.startswith("dmr_") else None,
             "server": "brandmeister" if self.name.startswith("dmr_") else None,
             "talkgroup": self.talkgroup,
+            "connectable_talkgroups": sorted(k for k in self.targets if type(k) is int),
             "visible_talkgroups": sorted(set(self.visible) | {k for k in self.targets if type(k) is int}),
             "provider_status": self.provider_status,
             "call_type": self.call_type,
@@ -140,8 +141,54 @@ def call_panel(tree):
     return connected
 
 
-def directory(tree):
-    """Recognize the English My TGs hierarchy without making any row tappable."""
+def bounds(node):
+    match = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.get("bounds", ""))
+    if match:
+        x, y, right, bottom = map(int, match.groups())
+        if x < right and y < bottom:
+            return x, y, right, bottom
+
+
+def antenna(row, parents, nodes, container):
+    """The antenna is part of the Connect to parent, beside three child controls."""
+    if len(row) != 3 or not desc(row[1]).endswith("from scan"):
+        return None
+    if any(n.get("enabled") != "true" or n.get("clickable") != "true"
+           for n in (row, *row)):
+        return None
+    viewport = parents.get(parents.get(row))
+    if viewport is None or not viewport.get("class", "").endswith(".ScrollView"):
+        return None
+    if parents.get(parents.get(viewport)) is not container:
+        return None
+    boxes = [bounds(n) for n in (viewport, row, *row)]
+    if not all(boxes):
+        return None
+    (vx, vy, vr, vb), (left, top, right, bottom), title, scan, star = boxes
+    if not (vx <= left < right <= vr and vy < top < bottom < vb):
+        return None
+    if not (left <= title[0] < title[2] <= scan[0] < scan[2] <= star[0] < star[2] < right):
+        return None
+    unit = star[2] - star[0]
+    if (unit < 12 or scan[2] - scan[0] != unit or scan[1::2] != star[1::2]
+            or abs(star[3] - star[1] - unit) > 2
+            or not 1.7 * unit <= right - star[2] <= 2.1 * unit
+            or not top < star[1] < star[3] < bottom):
+        return None
+    # In the observed layout the antenna is 0.6 icon widths past the star.
+    # The chevron is further right. Reject any other overlapping control.
+    x, y = star[2] + round(.6 * unit), (star[1] + star[3]) // 2
+    for other in nodes:
+        if other is row or other.get("clickable") != "true":
+            continue
+        box = bounds(other)
+        if not box or (box[0] <= x < box[2] and box[1] <= y < box[3]):
+            return None
+    return x, y
+
+
+def directory(tree, *, allow_targets=False):
+    """Recognize English My TGs. Only a verified foreground directory may offer targets."""
     nodes = []
     fields = []
     for n in tree.iter("node"):
@@ -171,6 +218,12 @@ def directory(tree):
     modes = [desc(n) for n in buttons if desc(n) in {"group", "auto", "private call"}
              and n.get("selected") == "true"]
     visible = []
+    candidates = {}
+    can_connect = (allow_targets and modes == ["group"] and headers[0].endswith(", on")
+                   and fields[0].get("focused") != "true" and not fields[0].get("text", "").strip()
+                   and not any(v in {"skip", "next", "close", "cancel", "disconnect", "ptt"}
+                               or v.startswith(("stop listening", "push to talk", "connecting",
+                                                "transmitting", "disconnecting")) for v in labels))
     for row in buttons:
         if not re.fullmatch(r"connect to(?: .+)?", desc(row)):
             continue
@@ -193,7 +246,12 @@ def directory(tree):
             number = int(lines[0])
             if number <= 16777215:
                 visible.append(number)
-    return Screen("dmr_directory", visible=tuple(sorted(set(visible))),
+                if can_connect:
+                    point = antenna(row, parents, nodes, parents[fields[0]])
+                    if point:
+                        candidates[number] = point
+    targets = {k: v for k, v in candidates.items() if visible.count(k) == 1}
+    return Screen("dmr_directory", targets=targets, visible=tuple(sorted(set(visible))),
                   provider_status=headers[0].split(", ")[-1],
                   call_type=modes[0] if len(modes) == 1 else None)
 
@@ -218,7 +276,7 @@ def inspect(xml):
             continue
         if (node.get("password") == "true" or node.get("editable") == "true"
                 or node.get("class", "").endswith("EditText")):
-            return directory(tree) or Screen("login" if android.login_form(xml) else "form")
+            return directory(tree, allow_targets=True) or Screen("login" if android.login_form(xml) else "form")
         text = (node.get("text") or "").strip().casefold()
         desc = (node.get("content-desc") or "").strip().casefold()
         if text and desc and text != desc:
@@ -274,7 +332,7 @@ def inspect(xml):
 def returned_to_directory(screen):
     """Only meaningful as a transition after a verified group hangup."""
     return (screen.name == "dmr_directory" and screen.provider_status == "on"
-            and screen.talkgroup is None and not screen.targets)
+            and screen.talkgroup is None and "disconnect" not in screen.targets)
 
 
 async def observe():
@@ -324,6 +382,8 @@ async def change(destination, *, expected_group=None):
             if returned == 2:
                 screen.connection = "disconnected"
                 return screen
+            if destination is not None and screen.connection == "connected" and screen.talkgroup != destination:
+                raise Unconfirmed()
             hits = hits + 1 if complete(screen) else 0
             if hits == 2:
                 return screen

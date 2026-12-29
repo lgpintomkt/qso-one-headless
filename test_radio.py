@@ -260,3 +260,58 @@ class CallPanelTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(radio.Unconfirmed):
             await radio.change(None)
         self.shell.assert_awaited_once()
+
+
+class ConnectRows(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.enterContext(patch("android.verify_focus", new_callable=AsyncMock))
+        self.shell = self.enterContext(patch("android.shell", new_callable=AsyncMock))
+        self.dump = self.enterContext(patch("android.form_xml", new_callable=AsyncMock))
+        self.enterContext(patch("radio.asyncio.sleep", new_callable=AsyncMock))
+        def item(name, box, children="", kind="Button", selected="false"):
+            return (f'<node package="{android.PKG}" class="android.widget.{kind}" '
+                    f'content-desc="{name}" bounds="{box}" selected="{selected}" '
+                    f'clickable="{str(kind=="Button").lower()}" enabled="true">{children}</node>')
+        children = (item("268401", "[23,738][424,845]") + item("Remove from scan", "[424,757][494,827]")
+                    + item("Favourite", "[494,757][564,827]"))
+        self.row = item("Connect to", "[21,736][699,861]", children)
+        rows = item("", "[21,736][699,861]", self.row, "View")
+        viewport = item("", "[0,495][720,1075]", rows, "ScrollView")
+        self.xml = ("<hierarchy>" + item("DMR, switch network&#10;DMR", "[28,246][140,291]")
+                    + item("DMR network BrandMeister, On", "[154,241][426,297]")
+                    + item("My TGs", "[546,236][706,301]") + item("Add talkgroup", "[14,326][255,389]")
+                    + item("", "[21,396][552,481]", kind="EditText")
+                    + item("Group", "[262,509][382,572]", selected="true")
+                    + item("", "[0,495][720,1075]", viewport, "View") + "</hierarchy>")
+
+    def test_guarded_geometry(self):
+        self.assertEqual(radio.inspect(self.xml).targets, {268401: (606, 792)})
+        self.assertTrue(radio.returned_to_directory(radio.inspect(self.xml)))
+        for bad in (self.xml.replace(", On", ", Off"), self.xml.replace("Group", "Private call"),
+                    self.xml.replace(self.row, self.row * 2),
+                    self.xml.replace("[720,1075]", "[720,861]"),
+                    self.xml.replace("564,827", "650,827"),
+                    self.xml.replace('selected="true"', 'selected="false"'),
+                    self.xml.replace("Remove from scan", "Something else"),
+                    self.xml.replace("[28,246][140,291]", "[600,700][680,800]"),
+                    self.xml.replace('class="android.widget.EditText"', 'class="android.widget.EditText" focused="true"'),
+                    self.xml.replace("</hierarchy>", node("PTT", True).replace("text=", "content-desc=") + "</hierarchy>")):
+            self.assertFalse(radio.inspect(bad).targets)
+
+    async def test_one_tap(self):
+        self.dump.side_effect = [self.xml] * 2 + [CONNECTED.replace("268", "268401")] * 2
+        result = await radio.change(268401)
+        self.assertEqual(result.talkgroup, 268401)
+        self.shell.assert_awaited_once_with("input tap 606 792", 3)
+
+    async def test_wrong_group_after_tap(self):
+        self.dump.side_effect = [self.xml] * 2 + [CONNECTED]
+        with self.assertRaises(radio.Unconfirmed):
+            await radio.change(268401)
+        self.shell.assert_awaited_once()
+
+    async def test_target_moved(self):
+        self.dump.side_effect = [self.xml, self.xml.replace("757", "759").replace("827", "829")]
+        with self.assertRaises(radio.Rejected):
+            await radio.change(268401)
+        self.shell.assert_not_awaited()
