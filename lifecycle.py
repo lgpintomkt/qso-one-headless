@@ -124,7 +124,12 @@ async def exercise(base, token, *, login, licensed, private, recording, group=26
         async with station(base, token, display="off", audio="relay", ptt=True,
                            licensed=licensed, private=private, **options) as session:
             if input_reader:
-                await session.wait_login()
+                try:
+                    await session.wait_login()
+                except RuntimeError:
+                    status = await session.status()
+                    emit("Login unavailable", failure=status.get("failure"), timings=status.get("timings"))
+                    raise
                 emit("Login form ready")
                 login, read_clip = await asyncio.to_thread(input_reader, private)
                 emit("Submitting login")
@@ -202,9 +207,10 @@ async def setup_only(base, token, private, emit=report):
         finally:
             status = await session.status()
             times = status.get("timings", {})
-            duration = (round(times["form_s"] - times["guest_s"], 3)
-                        if "form_s" in times and "guest_s" in times else None)
+            duration = (round(times["form_s"] - times.get("guest_s", 0), 3)
+                        if "form_s" in times else None)
             emit("Setup benchmark", login_ready=status.get("login_ready", False),
+                 prewarmed=status.get("prewarmed"), failure=status.get("failure"),
                  setup_s=duration, timings=times)
     require(not (await overview(base, token))["busy"], "Station still occupied")
     emit("Station released")

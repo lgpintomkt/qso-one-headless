@@ -86,7 +86,7 @@ class StationTest(unittest.IsolatedAsyncioTestCase):
                                  "HTTP 409 at mic-test screen_changed frames=0")
                 self.command.assert_not_awaited()
 
-    async def lifecycle_case(self, *, blocked=False, absent=False, deferred=False):
+    async def lifecycle_case(self, *, blocked=False, absent=False, deferred=False, standby=False):
         import lifecycle
         import radio
         from test_mic_test import page
@@ -125,7 +125,14 @@ class StationTest(unittest.IsolatedAsyncioTestCase):
         try:
             reader = None
             if deferred:
-                self.enterContext(patch("android.login_screen", return_value=True))
+                self.enterContext(patch("android.login_screen", return_value=[{}, {}, {}]))
+                if standby:
+                    response = await self.client.put("/v1/standby", headers=AUTH,
+                                                     json=dict(licensed=True, private=True))
+                    self.assertEqual(response.status, 202)
+                    async with asyncio.timeout(2):
+                        while (await (await self.client.get("/v1/station", headers=AUTH)).json())["standby"]["state"] != "ready":
+                            await asyncio.sleep(.01)
                 reader = lambda private: (["email", "password"], lambda: clip)
             run = lifecycle.exercise(str(self.client.make_url("/")).rstrip("/"), TOKEN,
                                      login=["email", "password"], licensed=True, private=True,
@@ -149,6 +156,10 @@ class StationTest(unittest.IsolatedAsyncioTestCase):
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+
+    async def test_standby_lifecycle(self):
+        await self.lifecycle_case(deferred=True, standby=True)
+        self.assertEqual((await self.client.delete("/v1/standby", headers=AUTH)).status, 204)
 
     async def test_warm_lifecycle(self):
         await self.lifecycle_case(deferred=True)
@@ -801,3 +812,84 @@ class StationTest(unittest.IsolatedAsyncioTestCase):
                                                      "permission": "notifications"})
             self.assertEqual([call.args[0] for call in shell.await_args_list],
                              ["dumpsys window | grep mCurrentFocus"] * 2)
+
+
+class StandbyTest(unittest.IsolatedAsyncioTestCase):
+    asyncSetUp = StationTest.asyncSetUp
+    create = StationTest.create
+    wait = StationTest.wait
+    choices = dict(licensed=True, private=True)
+    options = dict(choices, defer_login=True, display="off")
+
+    async def enable(self):
+        self.enterContext(patch("android.shell"))
+        self.enterContext(patch("android.verify_focus"))
+        self.form = self.enterContext(patch("android.login_screen", return_value=[{}, {}, {}]))
+        self.sign = self.enterContext(patch("android.sign_in"))
+        response = await self.client.put("/v1/standby", headers=AUTH, json=self.choices)
+        self.assertEqual(response.status, 202)
+
+    async def status_until(self, state):
+        async with asyncio.timeout(2):
+            while True:
+                data = await (await self.client.get("/v1/station", headers=AUTH)).json()
+                if data["standby"]["state"] == state:
+                    return data
+                await asyncio.sleep(.01)
+
+    async def test_replenish_and_claim_twice(self):
+        await self.enable()
+        first = await self.status_until("ready")
+        self.assertFalse(first["busy"])
+        self.assertFalse(first["login_ready"])
+        self.assertNotIn("id", first["standby"])
+        await asyncio.sleep(1.05)  # idle guest outlives the one-second test TTL
+        ids = set()
+        for i in range(2):
+            await self.status_until("ready")
+            self.assertEqual(self.prepare.await_count, i+1)
+            session = await self.create(**self.options)
+            self.assertTrue(session["prewarmed"])
+            self.assertNotIn(session["id"], ids)
+            ids.add(session["id"])
+            self.assertEqual((await self.client.post("/v1/sessions", headers=AUTH,
+                                                    json=self.options)).status, 409)
+            async with asyncio.timeout(1):
+                while not (await (await self.client.get(self.path, headers=AUTH)).json())["login_ready"]:
+                    await asyncio.sleep(.01)
+            self.assertEqual(self.prepare.await_count, i+1)
+            if i:
+                self.assertEqual((await self.client.delete("/v1/standby", headers=AUTH)).status, 204)
+                response = await self.client.post(self.path+"/login", headers=AUTH,
+                                                  json={"login":["user","pass"]})
+                self.assertEqual(response.status, 202)
+                await self.wait()
+            self.assertEqual((await self.client.delete(self.path, headers=AUTH)).status, 204)
+        self.sign.assert_awaited_once()
+        self.assertEqual(self.form.await_count, 4)
+        await self.status_until("disabled")
+
+    async def test_profile_and_early_claim(self):
+        for bad in ({}, dict(licensed=1, private=True), dict(self.choices, login=["x","y"])):
+            self.assertEqual((await self.client.put("/v1/standby", headers=AUTH, json=bad)).status, 400)
+        self.boot.clear()
+        await self.enable()
+        self.assertEqual((await self.client.post("/v1/sessions", headers=AUTH, json=self.options)).status, 409)
+        self.boot.set()
+        await self.status_until("ready")
+        for bad in ({}, dict(self.options, private=False), dict(self.options, defer_login=False)):
+            self.assertEqual((await self.client.post("/v1/sessions", headers=AUTH, json=bad)).status, 409)
+        self.assertEqual((await self.client.delete("/v1/standby", headers=AUTH)).status, 204)
+        await asyncio.wait_for(self.closed.wait(), 1)
+        self.sign.assert_not_awaited()
+
+    async def test_stale_form_fails_closed(self):
+        await self.enable()
+        await self.status_until("ready")
+        self.form.return_value = [{"text":"unexpected"}, {}, {}]
+        await self.create(**self.options)
+        await self.wait("failed")
+        status = await self.status_until("retrying")
+        self.assertEqual(status["standby"]["last_failure"]["stage"], "Rechecking login form")
+        self.assertFalse(status["login_ready"])
+        self.sign.assert_not_awaited()

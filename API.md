@@ -758,3 +758,41 @@ without another Enter prompt. Live capture still waits for Enter. Setup stops at
 screen. With no saved login, hidden prompts work as before. No plaintext
 storage fallback is provided. Deleting the local file does not change the
 account password or revoke an active session.
+
+## Persistent login standby (0.7.0)
+
+A trusted gateway can prepare one empty QSO One sign-in form before
+a session arrives. Keep the manager and backend running. The manager
+can also use HEADLESS_PREWARM=1 for Android boot. The authenticated API
+owns the application stage and replenishes it even with a cold manager.
+
+1. After the operator authorizes ongoing preparation with their choices,
+   PUT /v1/standby with `{"licensed":true,"private":true}`. Use false for
+   private only when the operator chooses to include account diagnostics.
+   This request accepts no credentials, recording or radio options.
+2. Poll GET /v1/station for `standby.state`. Wait for `ready`. The top-level
+   busy and login_ready fields refer to a claimed session only. Preparation
+   reports its stage and timings separately. A failure reports the stage
+   and exception class in last_failure and retries preparation after 10 s.
+3. POST /v1/sessions with
+   `{"display":"off","licensed":true,"private":true,"defer_login":true}`.
+   Add audio and ptt as appropriate for the station. While standby is
+   enabled, an early, competing or incompatible claim returns 409. Change
+   profiles by disabling standby and enabling it with the new choices.
+4. Start heartbeats as usual. Check the returned prewarmed flag. Wait for
+   the session's login_ready after a fresh form and focus check before
+   POSTing credentials to the session login endpoint. Session form_s
+   measures the handoff check from claim. The idle wait, boot and initial
+   setup are excluded. The 300 s login window starts after revalidation.
+5. DELETE the session on release. The used guest is discarded. The next
+   guest prepares in the background. A single station cannot serve another
+   user during cleanup and replenishment. No login or radio action repeats.
+6. DELETE /v1/standby stops application replenishment and releases an idle
+   guest. A claimed session remains active until released or expired.
+   A separately configured Android manager may still preboot a bare guest.
+   The application profile is in memory and must be set again after restart.
+
+Idle preparation uses the guest's configured permissions, requests that
+the guest stay awake on power and rechecks the form every minute. It does
+not start media. The gateway must verify each user's matching choices
+before claiming. Keep the bearer token on the gateway.

@@ -21,6 +21,8 @@ class Session:
             return await response.json()
 
     async def wait_login(self):
+        # Avoid rounding a warm claim up to half a second on loopback.
+        quick_until = asyncio.get_running_loop().time() + 1
         async with asyncio.timeout(self.startup_seconds):
             while True:
                 status = await self.status()
@@ -28,7 +30,7 @@ class Session:
                     return
                 if status["state"] != "starting":
                     raise RuntimeError("Login unavailable")
-                await asyncio.sleep(.5)
+                await asyncio.sleep(.05 if asyncio.get_running_loop().time() < quick_until else .5)
 
     async def login(self, login):
         async with self.http.post(self.url + "/login", json={"login": login},
