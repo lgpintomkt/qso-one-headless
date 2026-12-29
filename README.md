@@ -10,7 +10,10 @@ is still pending.
 
 ## How it works
 
-Headless runs the QSO One Android app in a virtual device using Cuttlefish. It automates startup and exposes the station through a private API. Selecting talkgroups and using push-to-talk (PTT) still require the app interface. Screenless radio commands are planned.
+Headless runs the QSO One Android app in a virtual device using Cuttlefish. It automates startup and exposes the station through a private API. The state API reports recognized screens without returning raw UI text.
+An experimental adapter can select a visible BrandMeister talkgroup or
+disconnect on matching English screens. It is disabled by default.
+Push-to-talk (PTT) still requires manual controls.
 
 Clients can request screen frames and send touch and keyboard input.
 
@@ -36,14 +39,24 @@ sudo --preserve-env=HEADLESS_TOKEN,ANDROID_IMAGE,CVD_ID bash start.sh
 ```
 
 Keep the manager running. From a second shell with the same token,
-run the following to boot one guest, request a frame and release it.
+run the standalone checks. The health check does not allocate a guest.
 
 ```bash
 python3 -m venv .venv
 . .venv/bin/activate
 pip install -r requirements.txt
-python client.py
+python check_station.py health
+python check_station.py display
+python check_station.py audio
+python check_station.py full --profile balanced
 ```
+
+Each check after health creates a fresh guest and releases its lease.
+The full check waits for incoming PCM and a display frame. Check the
+reported frame format for JPEG or PNG fallback. Silent packets can be
+normal on an idle station. These checks do not send microphone audio,
+select a talkgroup or press PTT. See [the API guide](API.md#standalone-checks)
+for diagnostics and the limits of these checks.
 
 For shutdown, stop the foreground manager with Ctrl+C and run the
 following in the original shell.
@@ -63,8 +76,3 @@ See [client.py](client.py) for the async client and
 ## License
 
 [AGPL-3.0-only](LICENSE). See [NOTICE](NOTICE) for HAMNET Relay attribution.
-
-The [HAMNET Relay gateway](https://github.com/lgpintomkt/hamnet-relay/blob/feat/mvp/HEADLESS.md)
-chooses whether to start a local station or use an existing server. Both use
-this API. For low-bandwidth clients, request a display profile and Relay
-audio. An audio gateway can request 8 kHz PCM without receiving images.

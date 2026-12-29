@@ -228,9 +228,10 @@ async def media(ws):
         await race(receive(), read())
 
 
-async def control(ws, stream=None, profile=None):
+async def control(ws, stream=None, profile=None, *, touch=None, guard=None):
     """Frame requests never block the pointer watchdog."""
-    touch = GuestTouch()
+    touch = touch or GuestTouch()
+    guard = guard or a.Lock()
     requested = a.Event()
     clock = a.get_running_loop()
 
@@ -292,33 +293,38 @@ async def control(ws, stream=None, profile=None):
             kind = data["type"]
             if kind == "frame":
                 requested.set()
-            elif kind == "hold":
-                if touch.last:
-                    deadline = clock.time() + 4
-            elif kind == "visibility":
-                if data.get("hidden") is True:
-                    await touch.release()
-            elif kind == "pointer":
-                if data["action"] == "swipe":
-                    ok = await touch.swipe(data)
+                continue
+            if guard.locked():
+                await ws.send_json({"inputRejected": "automation_busy"})
+                continue
+            async with guard:
+                if kind == "hold":
+                    if touch.last:
+                        deadline = clock.time() + 4
+                elif kind == "visibility":
+                    if data.get("hidden") is True:
+                        await touch.release()
+                elif kind == "pointer":
+                    if data["action"] == "swipe":
+                        ok = await touch.swipe(data)
+                    else:
+                        ok = await touch.perform(data)
+                    if not ok:
+                        return
+                    if touch.last:
+                        deadline = clock.time() + 4
+                    await ws.send_json({"pointerOK": True})
+                elif kind == "keyboard" and not touch.last:
+                    await ws.send_json({"keyboardOK": await display_keyboard(data)})
+                elif kind == "dpad" and not touch.last:
+                    await ws.send_json({"padOK": await navigate(data.get("key"))})
+                elif kind == "back" and not touch.last:
+                    await android.shell("input keyevent KEYCODE_BACK", 3)
                 else:
-                    ok = await touch.perform(data)
-                if not ok:
                     return
-                if touch.last:
-                    deadline = clock.time() + 4
-                await ws.send_json({"pointerOK": True})
-            elif kind == "keyboard" and not touch.last:
-                await ws.send_json({"keyboardOK": await display_keyboard(data)})
-            elif kind == "dpad" and not touch.last:
-                await ws.send_json({"padOK": await navigate(data.get("key"))})
-            elif kind == "back" and not touch.last:
-                await android.shell("input keyevent KEYCODE_BACK", 3)
-            else:
-                return
-            if kind in ("pointer", "keyboard", "back", "dpad"):
-                active_until = clock.time() + active_time
-                activity.set()
+                if kind in ("pointer", "keyboard", "back", "dpad"):
+                    active_until = clock.time() + active_time
+                    activity.set()
 
     try:
         await ws.send_json({"ready": True, "pointer": True, "dpad": True})

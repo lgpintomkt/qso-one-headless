@@ -43,7 +43,8 @@ class StationTest(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.server.close)
         self.prepare = self.enterContext(patch("android.prepare", new_callable=AsyncMock))
         self.worker = bridge.Worker()
-        self.client = TestClient(TestServer(service.build(TOKEN, path, ttl=1, worker=self.worker)))
+        self.client = TestClient(TestServer(service.build(
+            TOKEN, path, ttl=1, worker=self.worker, dmr=True)))
         await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
 
@@ -275,3 +276,84 @@ class StationTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await ws.receive_bytes(timeout=1), jpeg if index == 0 else b"PNG")
         await ws.close()
         await self.wait("closed")
+
+    async def test_state_only(self):
+        from test_radio import DIRECTORY
+        await self.create()
+        await self.wait()
+        with patch("android.verify_focus"), patch("android.form_xml", return_value=DIRECTORY):
+            response = await self.client.get(self.path + "/state", headers=AUTH)
+            self.assertEqual((await response.json())["visible_talkgroups"], [268])
+        async with TestClient(TestServer(service.build(TOKEN, "/mock/manager"))) as disabled:
+            created = await disabled.post("/v1/sessions", headers=AUTH, json={})
+            path = created.headers["Location"]
+            self.assertEqual((await disabled.post(path + "/disconnect", headers=AUTH)).status, 403)
+
+    async def test_dmr_api(self):
+        import radio
+        await self.create()
+        await self.wait()
+        request = {"network": "dmr", "server": "brandmeister", "talkgroup": 268}
+
+        async def submit(data):
+            return await self.client.post(self.path + "/connect", headers=AUTH, json=data)
+
+        self.assertEqual((await submit({**request, "talkgroup": True})).status, 400)
+        with patch("radio.change", side_effect=radio.Unconfirmed):
+            self.assertEqual((await submit(request)).status, 504)
+        with patch("radio.change", return_value=radio.Screen("dmr_connected", "connected", 268)) as fn:
+            response = await submit(request)
+            self.assertEqual((await response.json())["talkgroup"], 268)
+            fn.assert_awaited_once_with(268)
+        ws = await self.ws("control")
+        await ws.receive_json()
+        with patch("transport.command_ok", return_value=True), patch("android.shell", return_value="Physical size: 800x600"):
+            await ws.send_json({"type": "pointer", "action": "down", "u": 0, "v": 0})
+            await ws.receive_json()
+            self.assertEqual((await submit(request)).status, 409)
+            await ws.close()
+            await self.wait("closed")
+
+    async def test_commissioning(self):
+        import check_station
+        from test_radio import DIRECTORY
+        worker = await self.attach_worker()
+        base = str(self.client.make_url("/"))
+        self.enterContext(patch("service.Path.is_socket", return_value=True))
+        self.enterContext(patch("android.verify_focus"))
+        self.enterContext(patch("android.form_xml", return_value=DIRECTORY))
+        info = await check_station.check(base, TOKEN, "health", "png")
+        self.assertTrue(info["bridge_online"])
+        self.assertFalse(self.started.is_set())
+
+        async def send_media():
+            key = (await worker.receive_json(timeout=3))["start"]
+            await worker.send_json({"session": key, "video": True})
+            await worker.send_json({"session": key, "ready": True})
+            async with asyncio.timeout(5):
+                while not self.worker.current.client:
+                    await asyncio.sleep(.01)
+            for _ in range(10):
+                await worker.send_bytes(key.encode() + b"\x7f" * 320)
+                await asyncio.sleep(.025)
+            pull = await worker.receive_json(timeout=2)
+            await worker.send_bytes(bytes.fromhex(pull["pull"]) + b"\xff\xd8\xffimage\xff\xd9")
+
+        result, _ = await asyncio.gather(check_station.check(base, TOKEN, "full", "balanced"),
+                                         send_media())
+        self.assertEqual(result["audio_packets"], 10)
+        self.assertTrue(result["nonzero_samples"])
+        self.assertEqual(result["frame"], "jpeg")
+        self.assertEqual(result["screen"], "dmr_directory")
+        self.assertTrue(result["lease_released"])
+
+    async def test_probe_invalid_frame_releases_station(self):
+        import check_station
+        self.enterContext(patch("service.Path.is_socket", return_value=True))
+        self.enterContext(patch("android.verify_focus"))
+        self.enterContext(patch("android.form_xml", return_value="<hierarchy/>"))
+        self.enterContext(patch("android.screen_png", return_value=b"not an image"))
+        with self.assertRaises(ExceptionGroup) as error:
+            await check_station.check(str(self.client.make_url("/")), TOKEN, "display", "png")
+        self.assertEqual(check_station.error_text(error.exception), "Invalid display frame")
+        await asyncio.wait_for(self.closed.wait(), 1)

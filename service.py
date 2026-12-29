@@ -10,9 +10,10 @@ from aiohttp import web
 import android
 import bridge
 import transport
+import radio
 
 SOCKET = "/run/qso-one-headless/guest.sock"
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 
 
 class Lease:
@@ -25,6 +26,8 @@ class Lease:
         self.stop = asyncio.Event()
         self.listeners = set()
         self.channels = {}
+        self.guard = asyncio.Lock()
+        self.touch = transport.GuestTouch()
         self.display = options.get("display", "png")
         self.voice = None
         if "audio" in options or self.display in bridge.PROFILES:
@@ -110,7 +113,8 @@ class Lease:
 
 
 class Station:
-    def __init__(self, socket, ttl):
+    def __init__(self, socket, ttl, dmr):
+        self.dmr = dmr
         self.worker = bridge.Worker()
         self.socket = socket
         self.ttl = ttl
@@ -128,7 +132,8 @@ class Station:
             modes=["ephemeral"], channels=["control", "media", "events", "audio"],
             bridge_online=self.worker.online(), display_profiles=["png", *bridge.PROFILES],
             audio_formats=bridge.FORMATS,
-            automation=["onboarding", "login_form"], max_sessions=1))
+            automation=["onboarding", "login_form", "screen_state"],
+            experimental_dmr=self.dmr, max_sessions=1))
 
     async def create(self, request):
         try:
@@ -180,11 +185,48 @@ class Station:
         await asyncio.shield(lease.task)
         return web.Response(status=204)
 
+    async def radio_request(self, request):
+        lease = self.lookup(request)
+        change = request.method == "POST"
+        if change and not self.dmr:
+            raise web.HTTPForbidden(text="DMR actions disabled")
+        destination = None
+        if change and request.path.endswith("/connect"):
+            try:
+                data = await request.json()
+            except ValueError:
+                raise web.HTTPBadRequest(text="Invalid request")
+            if (not isinstance(data, dict) or set(data) != {"network", "server", "talkgroup"}
+                    or data["network"] != "dmr" or data["server"] != "brandmeister"
+                    or type(data["talkgroup"]) is not int or not 1 <= data["talkgroup"] <= 16777215):
+                raise web.HTTPBadRequest(text="Expected a BrandMeister DMR talkgroup")
+            destination = data["talkgroup"]
+        elif change and request.can_read_body:
+            raise web.HTTPBadRequest(text="Disconnect takes no body")
+
+        if (lease.state != "ready" or lease.stop.is_set() or lease.guard.locked()
+                or lease.touch.last or "media" in lease.channels or "radio" in lease.channels
+                or asyncio.get_running_loop().time() >= lease.deadline):
+            raise web.HTTPConflict(text="Station not available for inspection")
+        lease.channels["radio"] = asyncio.current_task()
+        try:
+            async with lease.guard, asyncio.timeout(45 if change else 15):
+                screen = await radio.change(destination) if change else await radio.observe()
+                return web.json_response(screen.public())
+        except radio.Rejected as exc:
+            return web.json_response({"error": str(exc)}, status=409)
+        except (radio.Unconfirmed, TimeoutError):
+            return web.json_response({"error": "unconfirmed" if change else "timeout"}, status=504)
+        except (android.Problem, OSError, asyncio.IncompleteReadError):
+            return web.json_response({"error": "screen_unavailable"}, status=503)
+        finally:
+            lease.channels.pop("radio", None)
+
     async def channel(self, request):
         lease = self.lookup(request)
         kind = request.match_info["kind"]
         if ((kind == "audio" and "audio" not in lease.options)
-                or (kind == "media" and (lease.voice or lease.display == "off"))
+                or (kind == "media" and (lease.voice or lease.display == "off" or "radio" in lease.channels))
                 or (kind == "control" and lease.display == "off")):
             raise web.HTTPConflict()
         if kind in lease.channels or (kind != "events" and lease.state != "ready"):
@@ -213,7 +255,8 @@ class Station:
             elif kind == "audio":
                 await lease.voice.audio(ws)
             elif kind == "control":
-                await transport.control(ws, lease.voice, bridge.PROFILES.get(lease.display))
+                await transport.control(ws, lease.voice, bridge.PROFILES.get(lease.display),
+                                        touch=lease.touch, guard=lease.guard)
             else:
                 await transport.media(ws)
         except Exception as exc:
@@ -226,7 +269,7 @@ class Station:
         return ws
 
 
-def build(token, socket=SOCKET, ttl=60, *, worker=None, serve_worker=False):
+def build(token, socket=SOCKET, ttl=60, *, worker=None, serve_worker=False, dmr=False):
     if token != token.strip() or not token.isascii() or not token.isprintable() or len(token.strip()) < 32:
         raise ValueError("Set HEADLESS_TOKEN to a random secret of at least 32 characters")
 
@@ -241,7 +284,7 @@ def build(token, socket=SOCKET, ttl=60, *, worker=None, serve_worker=False):
         return response
 
     app = web.Application(middlewares=[authorize], client_max_size=4096)
-    station = Station(socket, ttl)
+    station = Station(socket, ttl, dmr)
     if worker is not None:
         station.worker = worker
     if serve_worker:
@@ -253,11 +296,15 @@ def build(token, socket=SOCKET, ttl=60, *, worker=None, serve_worker=False):
     app.router.add_post("/v1/sessions", station.create)
     app.router.add_get(path, station.get)
     app.router.add_delete(path, station.delete)
+    app.router.add_get(path + "/state", station.radio_request, allow_head=False)
+    for action in ("connect", "disconnect"):
+        app.router.add_post(path + "/" + action, station.radio_request)
     app.router.add_post(path + "/heartbeat", station.heartbeat)
     app.router.add_get(path + "/{kind:events|control|media|audio}", station.channel)
     return app
 
 
 if __name__ == "__main__":
-    web.run_app(build(os.environ["HEADLESS_TOKEN"], serve_worker=True), access_log=None,
+    web.run_app(build(os.environ["HEADLESS_TOKEN"], serve_worker=True,
+                      dmr=os.getenv("HEADLESS_DMR") == "1"), access_log=None,
                 host=os.getenv("HEADLESS_BIND", "127.0.0.1"), port=8787)

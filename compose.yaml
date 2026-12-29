@@ -5,6 +5,7 @@ services:
     environment:
       HEADLESS_TOKEN: "${HEADLESS_TOKEN:?Set HEADLESS_TOKEN}"
       HEADLESS_BIND: "0.0.0.0"
+      HEADLESS_DMR: "${HEADLESS_DMR:-0}"
       CVD_ID: "${CVD_ID:-cvd_1-1-1}"
     ports:
       - "127.0.0.1:8787:8787"

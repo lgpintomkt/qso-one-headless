@@ -110,11 +110,65 @@ sessions return 503 if offline. Losing the worker terminates an active
 bridged lease. GET the session for audio_ready, levels and frame counters.
 The tx and rx counters are WebRTC packet counts, not radio state.
 
-## HAMNET Relay
+## Standalone checks
 
-Relay's feat/mvp branch includes the gateway and deployment instructions in
-[HEADLESS.md](https://github.com/lgpintomkt/hamnet-relay/blob/feat/mvp/HEADLESS.md).
-The local relay_adapter.py example covers direct signaling only.
+Run check_station.py from the checkout with HEADLESS_TOKEN set. The
+default URL is http://127.0.0.1:8787. For a remote check set HEADLESS_URL
+to a trusted HTTPS base URL. A nonzero exit indicates a failed check.
+
+| Command | What it checks |
+| --- | --- |
+| `python check_station.py health` | Authenticated API, manager socket presence, worker and occupancy flags. No guest allocation. |
+| `python check_station.py display` | Fresh guest, control handshake and image signature. |
+| `python check_station.py audio` | Display disabled, incoming audio negotiation and ten 640-byte packets. |
+| `python check_station.py full --profile balanced` | Audio and display in one lease. Check frame for jpeg or png fallback. |
+
+Media checks also report screen recognition and check the API is idle
+after lease release. A missing worker blocks audio and JPEG sessions.
+Screen unavailable means the app focus or the UI dump could not be
+verified. Unknown means the adapter has no match. Neither result prevents
+display or audio testing. These checks do not prove audibility, microphone
+routing, radio connectivity or physical container deletion.
+
+## Screen state and experimental DMR
+
+GET `/v1/sessions/{id}/state` reads the current Android accessibility tree
+on demand. A ready lease may still be showing onboarding, diagnostics, a
+login form, an unknown screen or a disconnected directory. The response
+does not include XML, credentials or arbitrary labels. Example fixture output:
+
+```json
+{"screen":"dmr_directory","connection":"disconnected","network":"dmr",
+ "server":"brandmeister","talkgroup":null,"visible_talkgroups":[268]}
+```
+
+The DMR screen rules are provisional and tested against synthetic English
+fixtures only. First navigate manually with the control channel on an
+isolated test station. Compare GET state with the actual directory and
+connected screens. Do not enable actions until they agree. To opt in on
+a subsequent launch, export HEADLESS_DMR=1 and include HEADLESS_DMR in
+the sudo --preserve-env list. Confirm experimental_dmr on /v1/capabilities.
+
+- POST `/v1/sessions/{id}/connect` with
+  `{"network":"dmr","server":"brandmeister","talkgroup":268}`.
+- POST `/v1/sessions/{id}/disconnect` with an empty body.
+- Python equivalents are `await session.state()`, `await session.connect_dmr(268)`
+  and `await session.disconnect()`. Continue renewing the lease throughout.
+
+The directory must show DMR, BrandMeister, Talkgroups, Disconnected and
+a unique enabled leaf button labeled TG 268 or Talkgroup 268 (substitute
+the destination). The connected view must show DMR, BrandMeister, Connected,
+one identified group and a Disconnect button. Switching groups requires
+disconnecting first. The adapter does not search, scroll or navigate menus.
+Two matching observations precede any tap. Two observations must confirm
+the outcome. The adapter never taps twice within a request.
+
+Actions return 403 when disabled. Conflicts, including held pointers,
+direct WebRTC control, changing screens and missing targets, return 409.
+ADB or focus failures can return 503. On 504 the outcome is uncertain.
+Read state again before issuing another command. The API rejects manual
+input while inspecting or acting and sends inputRejected on the control
+channel. Frame requests, heartbeats and bridge audio can continue.
 
 ## Live acceptance checks
 

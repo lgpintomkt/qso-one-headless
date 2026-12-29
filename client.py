@@ -15,6 +15,21 @@ class Session:
         async with self.http.get(self.url) as response:
             return await response.json()
 
+    async def state(self):
+        async with self.http.get(self.url + "/state", timeout=20) as response:
+            return await response.json()
+
+    async def connect_dmr(self, talkgroup):
+        data = {"network": "dmr", "server": "brandmeister", "talkgroup": talkgroup}
+        async with self.http.post(self.url + "/connect", json=data, timeout=50,
+                                  allow_redirects=False) as response:
+            return await response.json()
+
+    async def disconnect(self):
+        async with self.http.post(self.url + "/disconnect", timeout=50,
+                                  allow_redirects=False) as response:
+            return await response.json()
+
     async def ready(self):
         async with asyncio.timeout(420):
             while True:
