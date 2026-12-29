@@ -4,5 +4,6 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY service.py transport.py bridge.py radio.py android.py ./
 COPY worker/bridge.html worker/bridge.js worker/codec.js ./worker/
+RUN chmod 0755 /app /app/worker && chmod 0644 /app/*.py /app/worker/*
 USER 10001:10001
 CMD ["python", "-B", "service.py"]
