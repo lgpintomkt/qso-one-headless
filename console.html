@@ -18,7 +18,8 @@ pre{height:39vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;backgr
 <main><figure><img id="live" draggable="false" alt="Waiting for Android"></figure>
 <section>
 <div><button id="back">Back</button><input id="entry" type="password" maxlength="128" autocomplete="off" placeholder="Text for focused field"><button id="send">Send text</button></div>
-<p>Tap or drag on the live screen. Actions are real. Avoid PTT and connection buttons. Text supports printable ASCII.</p>
+<div style="margin-top:10px"><button id="up">↑ Scroll up</button><button id="down">↓ Scroll down</button></div>
+<p>Use the wheel over Android, the scroll buttons, or drag upward to see lower rows. Actions are real. Avoid PTT and connection buttons. Text supports printable ASCII.</p>
 <div><button id="inspect">Inspect screen</button><button id="png" disabled>Save private PNG</button></div>
 <p id="status" role="status">Connecting…</p>
 <div id="steps"></div><h2>Last inspection</h2>
@@ -61,16 +62,46 @@ function point(e){
  const r=img.getBoundingClientRect(), scale=n=>Math.max(0,Math.min(65535,Math.floor(n*65536)));
  return {u:scale((e.clientX-r.left)/r.width),v:scale((e.clientY-r.top)/r.height)};
 }
+function scrollGuest(direction){
+ if(down||busy||ended||!frame)return;
+ const top=21000,bottom=52500;
+ act({type:'pointer',action:'swipe',u:32768,endU:32768,
+      v:direction>0?bottom:top,endV:direction>0?top:bottom});
+}
+$('up').onclick=()=>scrollGuest(-1);
+$('down').onclick=()=>scrollGuest(1);
+let wheelTotal=0,lastWheel=-Infinity;
+img.addEventListener('wheel',e=>{
+ if(e.ctrlKey||!e.deltaY||Math.abs(e.deltaX)>Math.abs(e.deltaY))return;
+ e.preventDefault();
+ const now=performance.now();
+ if(now-lastWheel>180)wheelTotal=0;
+ lastWheel=now;
+ if(wheelTotal===null)return;
+ wheelTotal+=e.deltaY*(e.deltaMode===0?1:40);
+ if(Math.abs(wheelTotal)>=12){
+  scrollGuest(Math.sign(wheelTotal));
+  wheelTotal=null; // Ignore momentum until the wheel pauses.
+ }
+},{passive:false});
 img.onpointerdown=e=>{
- if(!e.isPrimary||e.button!==0||busy)return;
- img.setPointerCapture(e.pointerId);down={...point(e),frame,id:e.pointerId};
+ if(!e.isPrimary||e.button!==0||busy||ended||!frame)return;
+ img.setPointerCapture(e.pointerId);
+ down={...point(e),frame,id:e.pointerId,x:e.clientX,y:e.clientY,moved:false};
 };
-img.onpointercancel=()=>down=null;
+img.onpointermove=e=>{
+ if(down?.id===e.pointerId&&Math.hypot(e.clientX-down.x,e.clientY-down.y)>4)down.moved=true;
+};
+img.onpointercancel=img.onlostpointercapture=e=>{
+ if(down?.id===e.pointerId)down=null;
+};
 img.onpointerup=e=>{
  if(!down||down.id!==e.pointerId)return;
- const {u,v,frame:version}=down,{u:endU,v:endV}=point(e);down=null;
- const gesture=Math.hypot(u-endU,v-endV)>900?{action:'swipe',endU,endV}:{action:'tap'};
- act({type:'pointer',u,v,...gesture},version);
+ const {u,v,frame:version,moved,x,y}=down,{u:endU,v:endV}=point(e);down=null;
+ const distance=Math.hypot(e.clientX-x,e.clientY-y);
+ if(distance<=4&&!moved)return act({type:'pointer',action:'tap',u,v},version);
+ if(distance<12||Math.hypot(u-endU,v-endV)<1200)return say('Short drag ignored. Use the scroll buttons.');
+ act({type:'pointer',action:'swipe',u,v,endU,endV},version);
 };
 $('back').onclick=()=>act({type:'dpad',key:'BACK'});
 $('send').onclick=()=>{

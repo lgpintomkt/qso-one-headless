@@ -1,0 +1,41 @@
+// Run with node test_scroll.js. Exercise the console's actual input handlers.
+const assert = require('node:assert/strict');
+const html = require('node:fs').readFileSync(__dirname + '/console.html','utf8');
+const script = html.split('<script>')[1].split('</script>')[0];
+const elements = {live:{
+  addEventListener(name,fn){this[name]=fn},
+  getBoundingClientRect(){return {top:0,left:0,width:360,height:674}},
+  setPointerCapture(){}
+}};
+const calls=[];
+let now=0;
+const context={
+ document:{getElementById:id=>elements[id]??={}},
+ history:{replaceState(){}},location:{hash:''},sessionStorage:{},
+ performance:{now:()=>now},calls
+};
+require('node:vm').runInNewContext(script.replace(/poll\(\);\s*$/, `
+ frame='7'; act=data=>calls.push(data);
+`),context);
+const img=elements.live;
+elements.down.onclick();
+elements.up.onclick();
+assert.equal(calls.length,2);
+assert(calls[0].v>calls[0].endV && calls[1].v<calls[1].endV);
+const wheel=deltaY=>img.wheel({deltaY,deltaX:0,deltaMode:0,preventDefault(){}});
+wheel(5);wheel(8);wheel(45);
+assert.equal(calls.length,3);
+now=300;wheel(-30);
+assert.equal(calls.length,4);
+assert(calls[2].v>calls[2].endV && calls[3].v<calls[3].endV);
+const event=y=>({clientX:140,clientY:y,isPrimary:true,button:0,pointerId:1});
+img.onpointerdown(event(500));img.onpointerup(event(493));
+img.onpointerdown(event(500));img.onpointermove(event(430));img.onpointerup(event(500));
+img.onpointerdown(event(500));img.onpointercancel(event(500));img.onpointerup(event(500));
+assert.equal(calls.length,4);
+img.onpointerdown(event(500));img.onpointerup(event(200));
+assert.equal(calls.length,5);
+assert(calls.every(c=>c.action==='swipe'));
+img.onpointerdown(event(420));img.onpointerup(event(420));
+assert.equal(calls[5].action,'tap');
+console.log('Scroll, momentum, drag cancellation and tap checks passed');

@@ -284,3 +284,13 @@ row. In that case provider is null. visible_providers lists recognized rows
 only. DMR directory and dmr_add_talkgroup detection do not establish an
 active connection. Only explicit TG or Talkgroup numeric button labels
 populate visible_talkgroups. Bare numbers and editable values remain masked.
+
+### Discovery scrolling (0.4.3)
+
+Hover over the Android image and use the mouse wheel or trackpad. Each
+wheel gesture sends one vertical swipe near the center of the guest.
+Scroll down swipes upward to reveal lower rows. Scroll up reverses it.
+The two scroll buttons send the same gestures. For a smaller scrollable
+region, drag inside it. Short drags are ignored to avoid accidental taps.
+After scrolling, wait for the display to settle and inspect again.
+Run `node test_scroll.js` to exercise browser input handlers with a simulated DOM.
