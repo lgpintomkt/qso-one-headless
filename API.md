@@ -142,6 +142,20 @@ verified focus. No screen content is logged. Unknown means the adapter has no ma
 display or audio testing. These checks do not prove audibility, microphone
 routing, radio connectivity or physical container deletion.
 
+### Optional notification permission
+
+Set HEADLESS_NOTIFICATIONS=1 in the backend launch environment to grant
+only android.permission.POST_NOTIFICATIONS to com.qsoone.qso_one before
+each disposable guest opens the app. Compose defaults to 0. For sudo
+launches include HEADLESS_NOTIFICATIONS in the preserved environment.
+No API request can enable this setting. This does not grant microphone
+access, confirm licensing, select diagnostics preferences or sign in.
+
+The session snapshot and probe report notifications as disabled, pending,
+command_ok or unconfirmed. Command_ok means the Android command succeeded.
+Check the observed screen separately. On failure the app still opens for
+inspection and the service leaves system dialogs untouched.
+
 ### Permission diagnostics
 
 GET `/v1/sessions/{id}/state?diagnose=1` adds a read-only UI inspection

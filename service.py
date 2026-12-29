@@ -13,7 +13,7 @@ import transport
 import radio
 
 SOCKET = "/run/qso-one-headless/guest.sock"
-VERSION = "0.3.3"
+VERSION = "0.3.4"
 BOOT_SECONDS = int(os.getenv("HEADLESS_BOOT_SECONDS", "360"))
 if not 60 <= BOOT_SECONDS <= 900:
     raise ValueError("HEADLESS_BOOT_SECONDS must be between 60 and 900")
@@ -30,6 +30,7 @@ class Lease:
         self.id = secrets.token_urlsafe(24)
         self.state = "starting"
         self.stage = "Starting Android"
+        self.notifications = "pending"
         self.stop = asyncio.Event()
         self.listeners = set()
         self.channels = {}
@@ -47,6 +48,7 @@ class Lease:
 
     def snapshot(self):
         return dict(id=self.id, state=self.state, stage=self.stage,
+                    notifications=self.notifications,
                     lease_seconds=self.station.ttl, startup_seconds=STARTUP_SECONDS, display=self.display,
                     audio=self.options.get("audio"), audio_ready=bool(self.voice and self.voice.ready
                     and self.state == "ready"), levels=self.voice.levels if self.voice else {},
@@ -71,8 +73,9 @@ class Lease:
 
     async def prepare(self):
         async with asyncio.timeout(75):
-            await android.prepare(self.notify, licensed=self.options.get("licensed", False),
-                                  private=self.options.get("private"))
+            status = await android.prepare(self.notify, licensed=self.options.get("licensed", False),
+                                           private=self.options.get("private"))
+            self.notifications = status if status in ("command_ok", "disabled") else "unconfirmed"
         login = self.options.pop("login", None)
         if login:
             async with asyncio.timeout(60):

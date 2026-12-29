@@ -113,6 +113,19 @@ async def prepare(notify, *, licensed=False, private=None):
             raise Problem("Android is still starting. Try again shortly.")
         await shell("input keyevent KEYCODE_WAKEUP")
         await shell("wm dismiss-keyguard")
+        notifications = "disabled"
+        if os.getenv("HEADLESS_NOTIFICATIONS") == "1":
+            await notify("Setting QSO One notification permission")
+            # ADB's legacy shell does not supply an exit status. Require a
+            # positive marker, then let screen inspection catch any prompt.
+            try:
+                reply = await shell(
+                    f"pm grant {PKG} android.permission.POST_NOTIFICATIONS"
+                    " && echo QSO_NOTIFICATION_OK", 6)
+                notifications = ("command_ok" if reply.strip() == "QSO_NOTIFICATION_OK"
+                                 else "unconfirmed")
+            except (TimeoutError, OSError, Problem, a.IncompleteReadError):
+                notifications = "unconfirmed"
         await notify("Opening QSO One")
         result = await shell(f"am start -W -n {PKG}/.MainActivity", 30)
         if "Error" in result or "Exception" in result:
@@ -122,7 +135,7 @@ async def prepare(notify, *, licensed=False, private=None):
             "ADB is unavailable. Run the ADB reconnect command in the guide."
         ) from None
     if os.getenv("RELAY_DIALOG_PROBE") == "1":
-        return  # Leave onboarding to the operator during a diagnostic session.
+        return notifications  # Leave onboarding to the operator during a diagnostic session.
     await notify("Preparing your screen")
     deadline = a.get_running_loop().time() + 26
     seen = set()
@@ -164,6 +177,8 @@ uiautomator dump "$f" >/dev/null 2>&1 && cat "$f" """,
             await shell(f"input tap {x} {y}", 3)
         except (ET.ParseError, TimeoutError, OSError, Problem, a.IncompleteReadError):
             break
+
+    return notifications
 
 
 def login_form(xml):

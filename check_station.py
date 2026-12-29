@@ -80,7 +80,8 @@ async def check(base, token, mode, profile):
         options["audio"] = "pcm_s16le"
     before = time.monotonic()
     async with station(base, token, **options) as session:
-        await session.ready()
+        ready = await session.ready()
+        result["notifications"] = ready.get("notifications", "unknown")
         result["startup_seconds"] = round(time.monotonic() - before, 2)
         for attempt in range(3):
             async with session.http.get(session.url + "/state?diagnose=1", timeout=20,
