@@ -216,3 +216,27 @@ channel. Frame requests, heartbeats and bridge audio can continue.
   control. Verify manager cleanup after killing the gateway and expiry.
 - Negotiate direct WebRTC using a test client. Check received audio and
   microphone routing in isolation before enabling any radio transmission.
+
+### Interactive discovery (0.4.0)
+
+Authenticated GET `/v1/sessions/{id}/screen` takes one fresh UIAutomator dump
+on a ready lease. The ordinary control channel may stay open. An active touch,
+media channel or conflicting automation returns 409. A focus change, unknown
+foreground or missing hierarchy returns 503. Retry inspection after transitions.
+
+The response contains application, screen, permission, network, visible_networks,
+controls and redacted XML. Control IDs and parent IDs are snapshot-local strings.
+Flags are Android string values, bounds are device pixels. Only allowlisted labels
+survive. Editable and password labels are masked. Three or more distinct network
+labels suggest a picker. Only one explicitly selected or checked network label
+sets network. Neither field proves a connection. Use /state for radio state.
+
+For local discovery use `docker compose -f compose.yaml -f compose.discovery.yaml`
+for both startup and teardown with the normal guest manager running. Execute
+`docker compose exec -T backend python -u -B console.py` after startup.
+The override skips onboarding taps. Leave HEADLESS_NOTIFICATIONS=0 to inspect
+the initial prompt. Open the private link locally and never share it. The
+console uses the lease and PNG control channel, with no microphone or audio.
+Control dpad now accepts BACK. Browser refresh keeps the guest. End session or
+20 minutes without input or inspection releases the lease. Inspect manually
+after each transition. Review fixtures before sharing. PNGs contain raw pixels.

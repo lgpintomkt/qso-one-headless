@@ -66,6 +66,19 @@ class StationTest(unittest.IsolatedAsyncioTestCase):
     async def ws(self, channel):
         return await self.client.ws_connect(self.path + "/" + channel, headers=AUTH)
 
+    async def test_screen(self):
+        await self.create()
+        await self.wait()
+        ws = await self.ws("control")
+        await ws.receive_json()
+        xml = '<hierarchy><node package="com.qsoone.qso_one" text="Redes"/></hierarchy>'
+        with patch("android.verify_focus"), patch("android.form_xml", return_value=xml):
+            r = await self.client.get(self.path + "/screen", headers=AUTH)
+            self.assertEqual(r.status, 200)
+            self.assertEqual((await r.json())["controls"][0]["text"], "redes")
+            self.assertEqual(r.headers["Cache-Control"], "no-store")
+        await ws.close()
+
     async def test_access(self):
         self.assertEqual((await self.client.get("/v1/health")).status, 401)
         self.assertEqual((await self.client.get("/v1/health", headers={

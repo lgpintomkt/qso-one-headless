@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QSO One · Discovery</title>
+<style>
+*{box-sizing:border-box}body{margin:0 auto;padding:20px;max-width:1140px;background:#0e131c;color:#edf4ff;font:15px/1.5 system-ui}
+header,div{display:flex;align-items:center;gap:8px;flex-wrap:wrap}header{justify-content:space-between;margin-bottom:16px}
+strong{color:#71dfc7}main{display:grid;grid-template-columns: minmax(280px,43%) 1fr;gap:24px}
+section{min-width:0}figure{margin:0;background:#06080c;border-radius:12px;display:grid;place-items:center}
+img{touch-action:none;cursor:crosshair;max-height:82vh;max-width:100%;user-select:none}
+button,input{font:inherit;border:1px solid #405069;border-radius:7px;padding:8px 12px;background:#212d40;color:inherit}
+input{min-width:0;flex:1;background:#111b2b}button{cursor:pointer}button:disabled{opacity:.45}button:hover{border-color:#71dfc7}
+#inspect{background:#71dfc7;color:#09171b;font-weight:600}#end{color:#ffbfa9}p{color:#bbc9dd}
+pre{height:39vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;background:#161f2e;border-radius:10px;padding:14px}
+#status{color:#ffdb91;min-height:1.5em}h2{font-size:18px;margin:18px 0 8px}
+@media(max-width:740px){main{grid-template-columns:1fr}img{max-height:65vh}}
+</style>
+<header><b>QSO One &nbsp; / &nbsp; <strong>Discovery</strong></b><button id="end">End session</button></header>
+<main><figure><img id="live" draggable="false" alt="Waiting for Android"></figure>
+<section>
+<div><button id="back">Back</button><input id="entry" type="password" maxlength="128" autocomplete="off" placeholder="Text for focused field"><button id="send">Send text</button></div>
+<p>Tap or drag on the live screen. Actions are real. Avoid PTT and connection buttons. Text supports printable ASCII.</p>
+<div><button id="inspect">Inspect screen</button><button id="png" disabled>Save private PNG</button></div>
+<p id="status" role="status">Connecting…</p>
+<h2>Last inspection</h2>
+<div><button id="json" disabled>Save JSON</button><button id="xml" disabled>Save XML</button></div>
+<pre id="report">Inspect the current screen to see its controls. Inspect again after each change.</pre>
+<p>Review redacted exports before sharing. Screenshots are unredacted. Session expires after 20 minutes without input or inspection.</p>
+</section></main>
+<script>
+const $=id=>document.getElementById(id), img=$('live'), say=t=>$('status').textContent=t;
+if(location.hash.length>1) sessionStorage.keyValue=location.hash.slice(1);
+history.replaceState(null,'','/');
+let frame='',blob,fixture,down,busy=false,ended=false;
+async function api(path,data,version=frame){
+ const r=await fetch('/'+path,{method:data?'POST':'GET',headers:{'X-Discovery':sessionStorage.keyValue||'', 'X-Frame':version},body:data?JSON.stringify(data):undefined});
+ if(!r.ok)throw Error(r.status===401?'Open the private terminal link.':(await r.text()).slice(0,140));
+ return r;
+}
+async function poll(){
+ if(ended)return;
+ try{
+  const r=await api('frame?since='+frame);
+  if(r.status===200&&!down&&!ended){
+   const next=await r.blob();
+   if(!down&&!ended){
+    URL.revokeObjectURL(img.src);blob=next;img.src=URL.createObjectURL(blob);
+    if(!frame)say('Live display connected');
+    frame=r.headers.get('X-Frame');$('png').disabled=false;
+   }
+  }
+ }catch(e){if(!ended)say(e.message)}
+ if(!ended)setTimeout(poll,450);
+}
+async function act(data,version=frame){
+ if(busy||ended||!version)return;
+ busy=true;
+ try{await api('input',data,version);say('Input sent. Check the live screen.')}
+ catch(e){say(e.message)}finally{busy=false}
+}
+function point(e){
+ const r=img.getBoundingClientRect(), scale=n=>Math.max(0,Math.min(65535,Math.floor(n*65536)));
+ return {u:scale((e.clientX-r.left)/r.width),v:scale((e.clientY-r.top)/r.height)};
+}
+img.onpointerdown=e=>{
+ if(!e.isPrimary||e.button!==0||busy)return;
+ img.setPointerCapture(e.pointerId);down={...point(e),frame,id:e.pointerId};
+};
+img.onpointercancel=()=>down=null;
+img.onpointerup=e=>{
+ if(!down||down.id!==e.pointerId)return;
+ const {u,v,frame:version}=down,{u:endU,v:endV}=point(e);down=null;
+ const gesture=Math.hypot(u-endU,v-endV)>900?{action:'swipe',endU,endV}:{action:'tap'};
+ act({type:'pointer',u,v,...gesture},version);
+};
+$('back').onclick=()=>act({type:'dpad',key:'BACK'});
+$('send').onclick=()=>{
+ const text=$('entry').value;
+ if(!/^[ -~]{1,128}$/.test(text))return say('Enter 1–128 printable ASCII characters.');
+ $('entry').value='';act({type:'keyboard',text});
+};
+$('inspect').onclick=async()=>{
+ if(busy||ended)return;
+ busy=true;say('Reading Android controls…');fixture=null;
+ $('report').textContent='';$('json').disabled=$('xml').disabled=true;
+ try{
+  fixture=await (await api('screen')).json();
+  const {xml,controls,...info}=fixture;
+  $('report').textContent=JSON.stringify(info,null,2)+'\n'+controls.map(n=>JSON.stringify(n)).join('\n');
+  $('json').disabled=$('xml').disabled=false;say('Captured '+controls.length+' controls.');
+ }catch(e){say(e.message)}finally{busy=false}
+};
+function save(file,ext){
+ const a=document.createElement('a');a.href=URL.createObjectURL(file);a.download='qso-'+Date.now()+'.'+ext;
+ a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000);
+}
+$('json').onclick=()=>save(new Blob([JSON.stringify(fixture,null,2)]),'json');
+$('xml').onclick=()=>save(new Blob([fixture.xml]),'xml');
+$('png').onclick=()=>save(blob,'png');
+$('end').onclick=async()=>{
+ try{await api('end',{});ended=true;sessionStorage.removeItem('keyValue');URL.revokeObjectURL(img.src);document.body.textContent='Session ended. Check cleanup in the terminal.'}
+ catch(e){say(e.message)}
+};
+poll();
+</script></html>

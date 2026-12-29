@@ -8,12 +8,13 @@ from pathlib import Path
 from aiohttp import web
 
 import android
+import discovery
 import bridge
 import transport
 import radio
 
 SOCKET = "/run/qso-one-headless/guest.sock"
-VERSION = "0.3.4"
+VERSION = "0.4.0"
 BOOT_SECONDS = int(os.getenv("HEADLESS_BOOT_SECONDS", "360"))
 if not 60 <= BOOT_SECONDS <= 900:
     raise ValueError("HEADLESS_BOOT_SECONDS must be between 60 and 900")
@@ -142,7 +143,7 @@ class Station:
             modes=["ephemeral"], channels=["control", "media", "events", "audio"],
             bridge_online=self.worker.online(), display_profiles=["png", *bridge.PROFILES],
             audio_formats=bridge.FORMATS,
-            automation=["onboarding", "login_form", "screen_state"],
+            automation=["onboarding", "login_form", "screen_state", "screen_inspection"],
             experimental_dmr=self.dmr, max_sessions=1))
 
     async def create(self, request):
@@ -222,6 +223,8 @@ class Station:
         try:
             async with lease.guard, asyncio.timeout(45 if change else 15):
                 try:
+                    if request.path.endswith("/screen"):
+                        return web.json_response(await discovery.inspect_screen())
                     screen = await radio.change(destination) if change else await radio.observe()
                 except android.FocusLost as exc:
                     if (not change and str(exc) == "permission_prompt"
@@ -317,6 +320,7 @@ def build(token, socket=SOCKET, ttl=60, *, worker=None, serve_worker=False, dmr=
     app.router.add_get(path, station.get)
     app.router.add_delete(path, station.delete)
     app.router.add_get(path + "/state", station.radio_request, allow_head=False)
+    app.router.add_get(path + "/screen", station.radio_request, allow_head=False)
     for action in ("connect", "disconnect"):
         app.router.add_post(path + "/" + action, station.radio_request)
     app.router.add_post(path + "/heartbeat", station.heartbeat)

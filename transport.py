@@ -89,6 +89,7 @@ DPAD.update(
         "NEXT": "input keyevent KEYCODE_TAB",
         "PREV": "input keycombination KEYCODE_SHIFT_LEFT KEYCODE_TAB",
         "ENTER": "input keyevent KEYCODE_ENTER",
+        "BACK": "input keyevent KEYCODE_BACK",
     }
 )
 

@@ -6,3 +6,8 @@
 !worker
 !bridge.py
 !radio.py
+
+!discovery.py
+!console.py
+!console.html
+!client.py
