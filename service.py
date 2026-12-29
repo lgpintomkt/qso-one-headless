@@ -16,7 +16,7 @@ import ptt
 import mic_test
 
 SOCKET = "/run/qso-one-headless/guest.sock"
-VERSION = "0.5.10"
+VERSION = "0.5.11"
 BOOT_SECONDS = int(os.getenv("HEADLESS_BOOT_SECONDS", "360"))
 if not 60 <= BOOT_SECONDS <= 900:
     raise ValueError("HEADLESS_BOOT_SECONDS must be between 60 and 900")
@@ -274,7 +274,7 @@ class Station:
                             raise
                         finally:
                             clip[:] = bytes(len(clip))
-                            if lease.mic_progress["phase"] in ("uploading", "checking", "warming", "playing"):
+                            if lease.mic_progress["phase"] in ("uploading", "checking", "warming", "playing", "confirming_retry"):
                                 lease.mic_progress["phase"] = "interrupted"
                     if onboarding:
                         navigation = (data["action"] == "open_master_picker" or

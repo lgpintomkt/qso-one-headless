@@ -18,6 +18,27 @@ def relay(pcm):
                      for x, in struct.iter_unpack("<h", pcm))
 
 
+def read_clip(stream, clip):
+    # Match Discovery's speech-triggered start without changing gain.
+    for index in range(1250):
+        if not clip and index == 250:
+            break
+        pcm = stream.read(640)
+        if len(pcm) != 640:
+            sys.exit("Microphone stream interrupted.")
+        frame = relay(pcm)
+        if not clip:
+            if not any(23 <= sample <= 233 for sample in frame):
+                continue
+            print("Signal detected. Recording 40 seconds.", file=sys.stderr)
+        clip.extend(frame)
+        if len(clip) % 40000 == 0:
+            print(f"{len(clip)//8000}/40 s", file=sys.stderr, flush=True)
+        if len(clip) == 320000:
+            return
+    sys.exit("No usable microphone signal. Check WSLg input. No gain applied.")
+
+
 def capture(clip):
     print("Speak now for 40 seconds. This audio is for microphone setup only.", file=sys.stderr)
     with subprocess.Popen(["parec", "--raw", "--format=s16le", "--rate=8000",
@@ -25,18 +46,10 @@ def capture(clip):
         try:
             signal.signal(signal.SIGALRM, timeout)
             signal.alarm(55)
-            for second in range(1, 41):
-                pcm = mic.stdout.read(16000)
-                if len(pcm) != 16000:
-                    sys.exit("Microphone stream interrupted.")
-                clip.extend(relay(pcm))
-                if second % 5 == 0:
-                    print(f"{second}/40 s", file=sys.stderr, flush=True)
+            read_clip(mic.stdout, clip)
         finally:
             signal.alarm(0)
             mic.kill()
-    if not any(23 <= b <= 233 for b in clip):
-        sys.exit("No usable microphone signal. Check WSLg input. No gain applied.")
 
 
 def timeout(*_):

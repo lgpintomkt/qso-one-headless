@@ -366,3 +366,52 @@ async def diagnose_permission():
     except (Problem, OSError, a.IncompleteReadError):
         pass
     return "unknown"
+
+
+def setup_meter(data):
+    """Recognize only the narrow progress track on the observed 720x1348 wizard."""
+    import struct
+    offset = len(data) - 720 * 1348 * 4
+    if offset not in (12, 16) or struct.unpack_from("<III", data) not in (
+            (720, 1348, 1), (720, 1348, 2)):
+        return None
+    # Exclude the icon, action buttons and rounded ends of the bar.
+    green = 0
+    for x in range(40, 680, 4):
+        pos = offset + 4 * (443 * 720 + x)
+        r, g, b = data[pos:pos+3]
+        if g > 100 and g > r + 35 and g > b + 25:
+            green += 1
+        elif not (abs(r-33) <= 12 and abs(g-40) <= 12 and abs(b-64) <= 12):
+            return None
+    return round(100 * green / 160)
+
+
+def recording_status(dump):
+    # Avoid historical configuration entries and other packages.
+    for line in dump.splitlines():
+        if not re.search(r"\bactive\??\s*[:=]?\s*true\b", line, re.I):
+            continue
+        if not re.search(r"(?<![\w.])" + re.escape(PKG) + r"(?![\w.])", line):
+            continue
+        flag = re.search(r"\bsilenced\??\s*[:=]?\s*(true|false)\b", line, re.I)
+        if flag:
+            return "silenced" if flag[1].lower() == "true" else "unsilenced"
+        return "active"
+    return "unknown"
+
+
+async def sample_setup(progress):
+    """Optional read-only sampling. Never export pixels or Android log text."""
+    try:
+        await verify_focus()
+        status = recording_status(await shell("dumpsys audio | grep -F " + PKG, 3))
+        progress["androidRecorder"] = status
+        if status != "unknown":
+            progress[status + "Seen"] = True
+        level = setup_meter(await _adb("exec:screencap", 4))
+        if level is not None:
+            progress["meterSamples"] = progress.get("meterSamples", 0) + 1
+            progress["meterMaxPct"] = max(level, progress.get("meterMaxPct", 0))
+    except (Problem, TimeoutError, OSError, a.IncompleteReadError):
+        progress["probeMisses"] = progress.get("probeMisses", 0) + 1

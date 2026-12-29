@@ -11,6 +11,7 @@ services:
       HEADLESS_SETUP: "${HEADLESS_SETUP:-0}"
       HEADLESS_PTT: "${HEADLESS_PTT:-0}"
       HEADLESS_MICROPHONE: "${HEADLESS_MICROPHONE:-0}"
+      HEADLESS_MIC_PROBE: "${HEADLESS_MIC_PROBE:-0}"
       CVD_ID: "${CVD_ID:-cvd_1-1-1}"
     ports:
       - "127.0.0.1:8787:8787"

@@ -17,6 +17,44 @@ def page(*names):
 
 
 class MicrophoneTest(unittest.IsolatedAsyncioTestCase):
+    async def test_warm_retry(self):
+        retry = page("Try again", "Continue without a microphone")
+        done = page("Finish")
+        voice = self.lease.voice
+        voice.levels = {"scheduled": 0}
+        reached = asyncio.Event()
+
+        async def send(packet):
+            voice.levels["scheduled"] += 1
+            if voice.levels["scheduled"] == 909:
+                reached.set()
+
+        pages = iter([retry, page(), retry, retry, done, done])
+
+        async def inspect():
+            report = next(pages)
+            if report is retry and voice.levels["scheduled"]:
+                await reached.wait()
+            return report
+
+        self.inspect.side_effect = inspect
+        voice.owner.send_bytes.side_effect = send
+        result = await mic_test.play(self.lease, bytes([40])*mic_test.SIZE)
+        self.assertEqual(result["result"], "finish_requested")
+        self.assertEqual(self.lease.mic_progress["starts"], 2)
+        self.assertGreaterEqual(self.lease.mic_progress["retryAtFrame"], 909)
+        self.assertEqual(self.shell.await_count, 3)
+
+    def test_speech_start(self):
+        import io
+        import capture_wsl
+        clip = bytearray()
+        with patch("sys.stderr", io.StringIO()):
+            capture_wsl.read_clip(io.BytesIO(bytes(6400) + b"\x00\x10"*320000), clip)
+        self.assertEqual(clip, capture_wsl.relay(b"\x00\x10"*320000))
+        with self.assertRaises(SystemExit):
+            capture_wsl.read_clip(io.BytesIO(bytes(640*250)), bytearray())
+
     async def test_pending_wizard(self):
         self.inspect.side_effect = [page("Unrecognized"), page("Try again", "Continue without a microphone"),
                                     page("Finish"), page("Finish")]
@@ -136,3 +174,25 @@ class MicrophoneTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result["result"], "unknown")
         self.shell.assert_not_awaited()
         self.lease.voice.owner.send_bytes.assert_not_awaited()
+
+
+class AndroidMicProbe(unittest.TestCase):
+    def test_meter(self):
+        import android
+        import struct
+        frame = bytearray(struct.pack("<IIII", 720, 1348, 1, 0)) + bytearray(720*1348*4)
+        start = 16 + (443*720+40)*4
+        self.assertIsNone(android.setup_meter(frame))
+        frame[start:start+640*4] = bytes([33, 40, 64, 255])*640
+        self.assertEqual(android.setup_meter(frame), 0)
+        frame[start:start+320*4] = bytes([65, 185, 80, 255])*320
+        self.assertEqual(android.setup_meter(frame), 50)
+        self.assertIsNone(android.setup_meter(frame[:-1]))
+
+    def test_recording(self):
+        import android
+        row = "riid:7 active? true -- pack:com.qsoone.qso_one -- silenced:false"
+        self.assertEqual(android.recording_status(row), "unsilenced")
+        self.assertEqual(android.recording_status(row.replace("false", "true")), "silenced")
+        self.assertEqual(android.recording_status(row.replace("true", "false")), "unknown")
+        self.assertEqual(android.recording_status(row.replace("one", "other")), "unknown")

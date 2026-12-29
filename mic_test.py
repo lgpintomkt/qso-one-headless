@@ -106,8 +106,14 @@ async def play(lease, clip):
         return {"result": "continue_requested", "frames": 0}
     await android.verify_focus()
     clock = asyncio.get_running_loop()
-    check = trigger = None
+    check = trigger = probe = None
+    monitoring = os.getenv("HEADLESS_MIC_PROBE") == "1"
     can_start = state == "testing"
+    progress["initial"] = state
+    progress["starts"] = 0
+    progress["listeningSeen"] = False
+    confirming = None
+    started_at = 0
     baseline = dict(getattr(voice, "levels", {}))
 
     def measure():
@@ -135,20 +141,44 @@ async def play(lease, clip):
                 trigger = asyncio.create_task(tap(button))
             if trigger and trigger.done():
                 trigger.result()
+                progress["starts"] += 1
+                started_at = sent
                 trigger = button = None
                 progress["phase"] = "playing"
             if check and check.done():
                 state, button = mode(check.result())
                 check = None
-                # A listening window opened before the upload may expire mid-clip.
-                # Start exactly once from a fresh retry page, never repeat a tap.
-                if state == "retry" and can_start:
+                if state == "testing":
+                    progress["listeningSeen"] = True
+                    confirming = None
+                elif state == "retry" and can_start:
+                    # An automatically opened window expired before our first tap.
                     can_start = False
                     progress["phase"] = "warming"
-                elif state != "testing":
+                elif (state == "retry" and progress["starts"] == 1
+                      and progress["listeningSeen"] and sent - started_at >= 250
+                      and sent <= 1200 and progress.get("scheduled", 0) >= 250
+                      and progress.get("signalFrames", 0) >= 100):
+                    # Confirm the failure on two reads with the same enabled
+                    # target. Keep the stream warm, with at least 32 s left.
+                    point = android.target(button)
+                    if confirming is None:
+                        confirming = point
+                        button = None
+                        progress["phase"] = "confirming_retry"
+                    elif confirming != point:
+                        break
+                    else:
+                        progress["retryAtFrame"] = sent
+                        progress["phase"] = "warming"
+                else:
                     break
             if check is None and button is None and trigger is None and sent >= 25:
                 check = asyncio.create_task(discovery.inspect_screen())
+            if monitoring and sent % 100 == 50 and (probe is None or probe.done()):
+                if probe:
+                    probe.result()
+                probe = asyncio.create_task(android.sample_setup(progress))
             packet = bytes(clip[index:index + 320])
             async with asyncio.timeout(.5):
                 await voice.owner.send_bytes(packet)
@@ -162,6 +192,9 @@ async def play(lease, clip):
         else:
             state = "testing"
     finally:
+        if probe:
+            probe.cancel()
+            await asyncio.gather(probe, return_exceptions=True)
         if trigger:
             trigger.cancel()
             await asyncio.gather(trigger, return_exceptions=True)

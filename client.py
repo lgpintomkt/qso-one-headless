@@ -28,7 +28,7 @@ class Session:
                                   timeout=155, allow_redirects=False) as response:
             return await response.json()
 
-    async def finish_setup(self, network="dmr", *, recording=None, skip_mic=False):
+    async def finish_setup(self, network="dmr", *, recording=None, skip_mic=False, on_mic=None):
         """Drive only the known setup pages. Return at any operator decision."""
         if network not in ("dmr", "echolink"):
             raise ValueError("Unsupported initial network")
@@ -53,6 +53,8 @@ class Session:
                 if recording is None or "mic_test" in sent:
                     return dict(screen=screen, permission=None, attempted=sent)
                 result = await self.microphone_test(recording)
+                if on_mic:
+                    on_mic(result)
                 sent.append("mic_test")
                 if result["result"] not in ("advanced", "continue_requested", "finish_requested"):
                     return dict(screen=screen, permission=None, attempted=sent, microphone=result)

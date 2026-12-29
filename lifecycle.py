@@ -113,7 +113,8 @@ async def exercise(base, token, *, login, licensed, private, recording, group=26
                     require(status["state"] == "ready", "Bridge startup failed")
             emit("Station ready, running onboarding")
             try:
-                setup = await session.finish_setup(recording=recording)
+                setup = await session.finish_setup(
+                    recording=recording, on_mic=lambda result: emit("Calibration", **result))
             finally:
                 recording[:] = bytes(len(recording))
             emit("Setup observation", **setup)

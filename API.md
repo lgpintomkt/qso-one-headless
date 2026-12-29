@@ -533,8 +533,8 @@ are applied to the clip.
 If the setup screen offers Start or Try again, the station feeds audio
 for 600 ms before tapping and continues during input. If an already running
 test expires while the clip plays, a newly observed Try again can be tapped
-once provided no start action was already attempted. A further retry screen
-ends playback. A new upload requires a new lease.
+once provided no start action was already attempted. See the bounded
+recovery below for a later failure. A new upload requires a new lease.
 
 ### Microphone completion (0.5.7)
 
@@ -607,3 +607,23 @@ automatically. Before playback, the station can re-read the same ambiguous
 microphone wizard up to three more times. It sends no input during that wait.
 If the initial network picker has already appeared, setup continues without
 sending the recording.
+
+### Android calibration observations (0.5.11)
+
+The WSL recorder waits up to ten seconds for input above the existing
+signal threshold before collecting 40 seconds. No gain changes are applied.
+Within the original 80-second playback budget, the station may tap Try again
+one additional time after observing the test in progress, at least ten
+seconds since its first tap, two matching retry targets, sufficient scheduled
+and nonquiet frames, and at least 32 seconds of playback budget remaining.
+This never repeats the upload. The API reports starts and retryAtFrame.
+
+HEADLESS_MIC_PROBE=1 enables optional Android checks during calibration.
+The station processes raw display samples in memory and checks Android
+recording status for QSO One. No pixels or recording configuration text
+are returned. meterMaxPct and meterSamples describe the recognized bar
+at 720x1348. Missing samples indicate an unknown reading. Zero means no
+green progress was seen at the sampled times. androidRecorder reports
+the last recognized state or unknown. An unsilenced recorder does not prove
+that samples have reached the application. Neither observation authorizes
+an input action. The service defaults to probe off.
