@@ -121,6 +121,9 @@ def snapshot(xml, prompt=False):
     actions = {}
     if not prompt:
         screen, actions = classify(controls)
+    panel = radio.call_panel(tree) if not prompt else None
+    if panel is not None:
+        screen, actions = panel.name, {}
     if screen == "unknown" and len(networks) >= 3:
         screen = "network_picker"
     rows = menu_rows(controls, screen)
@@ -130,6 +133,10 @@ def snapshot(xml, prompt=False):
     call_types = set()
     talkgroups = set()
     directory = radio.directory(tree) if screen == "dmr_directory" else None
+    if panel and panel.connection == "connected":
+        marked.add("brandmeister")
+        call_types.add(panel.call_type)
+        talkgroups.add(panel.talkgroup)
     if directory:
         talkgroups.update(directory.visible)
         marked.add("brandmeister")
@@ -148,7 +155,10 @@ def snapshot(xml, prompt=False):
                 screen=screen, permission=android.permission_kind(xml) if prompt else None,
                 network="dmr" if screen.startswith("dmr_") or screen == "brandmeister_master_picker" else (
                     next(iter(selected)) if len(selected) == 1 else None),
-                provider_status=directory.provider_status if directory else None,
+                provider_status=(directory or panel).provider_status if directory or panel else None,
+                hangup_available=bool(panel and "disconnect" in panel.targets),
+                talkgroup=panel.talkgroup if panel else None,
+                connection=panel.connection if panel else "unknown",
                 visible_providers=providers, visible_masters=masters,
                 provider="brandmeister" if screen == "brandmeister_master_picker" else (
                     next(iter(marked)) if len(marked) == 1 else None),

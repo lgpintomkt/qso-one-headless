@@ -14,7 +14,7 @@ import transport
 import radio
 
 SOCKET = "/run/qso-one-headless/guest.sock"
-VERSION = "0.4.5"
+VERSION = "0.4.6"
 BOOT_SECONDS = int(os.getenv("HEADLESS_BOOT_SECONDS", "360"))
 if not 60 <= BOOT_SECONDS <= 900:
     raise ValueError("HEADLESS_BOOT_SECONDS must be between 60 and 900")
@@ -201,7 +201,9 @@ class Station:
         lease = self.lookup(request)
         change = request.method == "POST"
         onboarding = request.path.endswith(("/onboarding", "/navigation"))
-        if change and not onboarding and not self.dmr:
+        hangup = request.path.endswith("/hangup")
+        if change and not onboarding and not self.dmr and not (
+                hangup and os.getenv("HEADLESS_HANGUP") == "1"):
             raise web.HTTPForbidden(text="DMR actions disabled")
         destination = None
         if onboarding:
@@ -211,6 +213,14 @@ class Station:
                 raise web.HTTPBadRequest()
             if not isinstance(data, dict) or set(data) != {"action"} or not isinstance(data["action"], str):
                 raise web.HTTPBadRequest()
+        elif hangup:
+            try:
+                data = await request.json()
+            except ValueError:
+                raise web.HTTPBadRequest()
+            if (not isinstance(data, dict) or set(data) != {"talkgroup"}
+                    or type(data["talkgroup"]) is not int or not 1 <= data["talkgroup"] <= 16777215):
+                raise web.HTTPBadRequest(text="Expected current talkgroup")
         elif change and request.path.endswith("/connect"):
             try:
                 data = await request.json()
@@ -248,7 +258,10 @@ class Station:
                         if report["screen"] in lease.attempted_steps:
                             report["actions"] = []
                         return web.json_response(report)
-                    screen = await radio.change(destination) if change else await radio.observe()
+                    if hangup:
+                        screen = await radio.change(None, expected_group=data["talkgroup"])
+                    else:
+                        screen = await radio.change(destination) if change else await radio.observe()
                 except android.FocusLost as exc:
                     if (not change and str(exc) == "permission_prompt"
                             and request.query.get("diagnose") == "1"):
@@ -344,7 +357,7 @@ def build(token, socket=SOCKET, ttl=60, *, worker=None, serve_worker=False, dmr=
     app.router.add_delete(path, station.delete)
     app.router.add_get(path + "/state", station.radio_request, allow_head=False)
     app.router.add_get(path + "/screen", station.radio_request, allow_head=False)
-    for action in ("connect", "disconnect", "onboarding", "navigation"):
+    for action in ("connect", "disconnect", "hangup", "onboarding", "navigation"):
         app.router.add_post(path + "/" + action, station.radio_request)
     app.router.add_post(path + "/heartbeat", station.heartbeat)
     app.router.add_get(path + "/{kind:events|control|media|audio}", station.channel)

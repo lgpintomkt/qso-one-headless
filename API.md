@@ -323,3 +323,23 @@ rows with a scan control. This includes partially visible rows. Their names,
 search text and scan controls are not exported by the radio adapter. These
 rows do not create tap targets. Until a connected view can be verified,
 connection remains unknown and talkgroup remains null on this directory.
+
+### Verified group hangup (0.4.6)
+
+The discovery override enables HEADLESS_HANGUP=1 independently of
+HEADLESS_DMR. Inspect the active call and use Hang up TG when available.
+The explicit POST `/v1/sessions/{id}/hangup` takes `{"talkgroup":268401}`.
+It requires either flag, the current lease and the same automation lock as
+disconnect. Ordinary pointer input still requires a current frame.
+
+The English BrandMeister group panel takes precedence over My TGs behind
+it. Both TG labels must agree with the Stop listening row. TX and RX meter
+labels are not evidence of transmission. A unique enabled Disconnect control
+and a listening status are required for a tap. GET /screen reports
+hangup_available for this UI match. Permissions are checked when posting.
+
+Two matching observations precede one tap. Two returns to My TGs showing
+the previous group as connectable confirm the call ended. Provider On can
+persist. The response describes UI confirmation only. A later directory
+read alone cannot prove that a call ended. On 409 or 504 inspect again
+before taking any further action. Never automatically retry a hangup.

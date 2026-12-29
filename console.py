@@ -72,6 +72,22 @@ class Console:
         if request.path == "/end":
             self.end.set()
             return web.Response(text="Ended")
+        # Keep draining control frames and heartbeat pings during ADB confirmation.
+        if request.path == "/hangup":
+            try:
+                data = await request.json()
+            except ValueError:
+                raise web.HTTPBadRequest()
+            try:
+                async with self.session.http.post(self.session.url + "/hangup", json=data,
+                                                  timeout=50, raise_for_status=False) as response:
+                    if response.status == 200:
+                        return web.Response(text="Talkgroup disconnected. Inspect again.")
+                    if response.status in (400, 403, 409):
+                        raise web.HTTPConflict(text="Hangup blocked. Inspect the active call again.")
+            except (ClientError, TimeoutError):
+                pass
+            raise web.HTTPBadGateway(text="Hangup unconfirmed. Inspect before retrying.")
         async with self.lock:
             if request.path == "/screen":
                 try:
@@ -113,7 +129,7 @@ class Console:
         app = web.Application(client_max_size=4096)
         for path in ("/", "/frame", "/screen"):
             app.router.add_get(path, self.handle, allow_head=False)
-        for path in ("/input", "/end", "/onboarding", "/navigation"):
+        for path in ("/input", "/end", "/hangup", "/onboarding", "/navigation"):
             app.router.add_post(path, self.handle)
         return app
 

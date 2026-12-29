@@ -45,6 +45,75 @@ def group(label):
         return int(match[1])
 
 
+def desc(n):
+    return " ".join(n.get("content-desc", "").casefold().split())
+
+
+def button(n):
+    return n.get("class") == "android.widget.Button"
+
+
+def call_panel(tree):
+    """Match the foreground BrandMeister group panel before the directory behind it."""
+    nodes = list(tree.iter("node"))
+    ends = [n for n in nodes if button(n) and desc(n) == "disconnect"]
+    stops = [n for n in nodes if button(n) and desc(n).startswith("stop listening to")]
+    if not stops and not (ends and any(desc(n) == "ptt" for n in nodes)):
+        return None
+    blocked = Screen("obscured")
+    if len(ends) != 1 or len(stops) != 1:
+        return blocked
+    background = directory(tree)
+    if not background or background.provider_status != "on":
+        return blocked
+    parents = {child: parent for parent in tree.iter() for child in parent}
+    end = ends[0]
+    panel = parents[end]
+    views = [desc(n) for n in panel if n.get("class", "").endswith(".View")]
+    if not {"dmr", "brandmeister", "group", "tx", "rx"} <= set(views):
+        return blocked
+    ids = [group(v) for v in views if group(v)]
+    if len(ids) != 2 or ids[0] != ids[1]:
+        return blocked
+    row = stops[0]
+    if not len(row) or not button(row[0]):
+        return blocked
+    lines = row[0].get("content-desc", "").strip().casefold().splitlines()
+    if desc(row) != "stop listening to":
+        if not lines or desc(row) != "stop listening to " + lines.pop(0).strip():
+            return blocked
+    if not lines or lines[0].strip() != str(ids[0]):
+        return blocked
+    connected = Screen("dmr_connected", "connected", ids[0], provider_status="on", call_type="group")
+    if (not any(v == "listening" or v.startswith("listening ") for v in views)
+            or any(desc(n).startswith(("transmitting", "disconnecting")) for n in nodes)
+            or not any(desc(n) == "ptt" and button(n) for n in panel.iter("node"))
+            or len(end)):
+        return connected
+    try:
+        x, y = android.target(end)
+    except android.Problem:
+        return connected
+    for other in nodes:
+        if other is end or other.get("clickable") != "true":
+            continue
+        bounds = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", other.get("bounds", ""))
+        if not bounds:
+            return connected
+        left, top, right, bottom = map(int, bounds.groups())
+        if left <= x < right and top <= y < bottom:
+            # Flutter retains My TGs underneath the panel. Only exempt that
+            # exact button in the separate directory subtree sharing its root.
+            container = parents[other]
+            if not (button(other) and desc(other) == "my tgs"
+                    and parents.get(parents.get(container)) is parents.get(panel)
+                    and container is not panel
+                    and any(desc(n) == "add talkgroup" for n in container)):
+                return connected
+    connected.targets["disconnect"] = (x, y)
+    return connected
+
+
 def directory(tree):
     """Recognize the English My TGs hierarchy without making any row tappable."""
     nodes = []
@@ -60,12 +129,6 @@ def directory(tree):
         nodes.append(n)
     if len(fields) != 1 or not fields[0].get("class", "").endswith("EditText"):
         return None
-
-    def desc(n):
-        return " ".join(n.get("content-desc", "").casefold().split())
-
-    def button(n):
-        return n.get("class") == "android.widget.Button"
 
     buttons = [n for n in nodes if button(n)]
     labels = [desc(n) for n in buttons]
@@ -114,6 +177,9 @@ def inspect(xml):
         return Screen()
     if tree.tag != "hierarchy":
         return Screen()
+    panel = call_panel(tree)
+    if panel is not None:
+        return panel
     nodes = []
     for node in tree.iter("node"):
         if node.get("visible-to-user") == "false":
@@ -184,7 +250,7 @@ async def observe():
     return inspect(xml)
 
 
-async def change(destination):
+async def change(destination, *, expected_group=None):
     """Perform at most one tap. Confirm the result on two fresh observations."""
     def complete(screen):
         if destination is None:
@@ -193,6 +259,9 @@ async def change(destination):
 
     first = await observe()
     second = await observe()
+    if expected_group is not None and (second.talkgroup != expected_group or
+                                       second.call_type != "group" or second.provider_status != "on"):
+        raise Rejected("talkgroup_changed")
     if first != second:
         raise Rejected("screen_changed")
     if complete(second):
@@ -205,9 +274,18 @@ async def change(destination):
     try:
         await android.shell(f"input tap {x} {y}", 3)
         hits = 0
+        returned = 0
         for _ in range(5):
             await asyncio.sleep(.35)
             screen = await observe()
+            # Provider On can persist after the foreground group call ends.
+            back = (destination is None and second.provider_status == "on"
+                    and screen.name == "dmr_directory" and screen.provider_status == "on"
+                    and second.talkgroup in screen.visible)
+            returned = returned + 1 if back else 0
+            if returned == 2:
+                screen.connection = "disconnected"
+                return screen
             hits = hits + 1 if complete(screen) else 0
             if hits == 2:
                 return screen

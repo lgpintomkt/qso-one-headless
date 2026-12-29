@@ -142,3 +142,51 @@ class MyTalkgroups(unittest.TestCase):
             self.assertFalse(radio.inspect(xml).visible)
         self.assertEqual(radio.inspect(self.xml().replace(", On", ", Off")).provider_status, "off")
         self.assertFalse(radio.inspect(self.xml().replace("from scan", "other")).visible)
+
+
+class CallPanelTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.enterContext(patch("android.verify_focus", new_callable=AsyncMock))
+        self.shell = self.enterContext(patch("android.shell", new_callable=AsyncMock))
+        self.dump = self.enterContext(patch("android.form_xml", new_callable=AsyncMock))
+        self.enterContext(patch("radio.asyncio.sleep", new_callable=AsyncMock))
+        self.directory = MyTalkgroups().xml()
+        body = self.directory.removeprefix("<hierarchy>").removesuffix("</hierarchy>")
+        body = body.replace('content-desc="Connect to "', 'content-desc="Stop listening to"', 1)
+        body = body.replace('content-desc="My TGs"', 'content-desc="My TGs" clickable="true" bounds="[546,236][706,301]"')
+        def view(label):
+            return node(label).replace("text=", "content-desc=")
+        def wrap(content):
+            return f'<node class="android.view.View" package="{android.PKG}">{content}</node>'
+        panel = ''.join(view(v) for v in ("BrandMeister", "DMR", "Group", "TG 268401", "TG 268401",
+                                           "Listening (no traffic yet)", "TX", "RX"))
+        panel += node("PTT", True).replace("text=", "content-desc=")
+        panel += node("Disconnect", True).replace("text=", "content-desc=").replace(
+            "[10,20][30,60]", "[587,222][678,313]")
+        self.xml = "<hierarchy>" + wrap(panel) + wrap(wrap(body)) + "</hierarchy>"
+
+    async def test_hangup(self):
+        import discovery
+        report = discovery.snapshot(self.xml)
+        self.assertEqual(report["screen"], "dmr_connected")
+        self.assertEqual(report["talkgroup"], 268401)
+        self.assertTrue(report["hangup_available"])
+        self.dump.side_effect = [self.xml] * 2 + [self.directory] * 2
+        result = await radio.change(None, expected_group=268401)
+        self.assertEqual(result.connection, "disconnected")
+        self.assertEqual(result.provider_status, "on")
+        self.shell.assert_awaited_once_with("input tap 632 267", 3)
+
+    async def test_wrong_call(self):
+        self.dump.return_value = self.xml
+        with self.assertRaises(radio.Rejected):
+            await radio.change(None, expected_group=9)
+        self.shell.assert_not_awaited()
+
+    def test_conflict(self):
+        for xml in (self.xml.replace("TG 268401", "TG 9", 1),
+                    self.xml.replace("Listening (no traffic yet)", "Transmitting"),
+                    self.xml.replace("Stop listening to", "Connect to"),
+                    self.xml.replace("</hierarchy>", node("PTT", True).replace(
+                        "[10,20][30,60]", "[587,222][678,313]") + "</hierarchy>")):
+            self.assertFalse(radio.inspect(xml).targets)

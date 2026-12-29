@@ -318,6 +318,25 @@ class StationTest(unittest.IsolatedAsyncioTestCase):
             path = created.headers["Location"]
             self.assertEqual((await disabled.post(path + "/disconnect", headers=AUTH)).status, 403)
 
+    async def test_hangup_only(self):
+        import radio
+        async with TestClient(TestServer(service.build(TOKEN, "/mock/manager"))) as api:
+            created = await api.post("/v1/sessions", headers=AUTH, json={})
+            path = created.headers["Location"]
+            async with asyncio.timeout(2):
+                while (await (await api.get(path, headers=AUTH)).json())["state"] != "ready":
+                    await asyncio.sleep(.01)
+            async def submit(tg):
+                return await api.post(path + "/hangup", headers=AUTH, json={"talkgroup": tg})
+            with patch.dict("os.environ", HEADLESS_HANGUP="0"):
+                self.assertEqual((await submit(268401)).status, 403)
+            with patch.dict("os.environ", HEADLESS_HANGUP="1"):
+                self.assertEqual((await submit(True)).status, 400)
+                self.assertEqual((await api.post(path + "/connect", headers=AUTH)).status, 403)
+                with patch("radio.change", return_value=radio.Screen("dmr_directory", "disconnected")) as fn:
+                    self.assertEqual((await submit(268401)).status, 200)
+                    fn.assert_awaited_once_with(None, expected_group=268401)
+
     async def test_dmr_api(self):
         import radio
         await self.create()

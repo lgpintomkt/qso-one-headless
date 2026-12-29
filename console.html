@@ -117,6 +117,18 @@ $('inspect').onclick=async()=>{
  try{
   fixture=await (await api('screen')).json();
   const {xml,controls,...info}=fixture;
+  if(fixture.hangup_available && fixture.talkgroup){
+   const talkgroup=fixture.talkgroup, button=document.createElement('button');
+   button.textContent='Hang up TG '+talkgroup;
+   button.style.color='#ffbfa9';
+   button.onclick=async()=>{
+    if(busy||ended)return;
+    $('steps').replaceChildren();busy=true;say('Verifying TG '+talkgroup+' before hangup…');
+    try{say(await (await api('hangup',{talkgroup})).text())}
+    catch(e){say(e.message)}finally{busy=false}
+   };
+   $('steps').append(button);
+  }
   for(const action of fixture.actions){
    const button=document.createElement('button');
    button.textContent=action.replaceAll('_',' ').replace(':', ' ');
