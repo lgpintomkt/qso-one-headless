@@ -7,7 +7,8 @@ from aiohttp import ClientSession, ClientTimeout
 
 
 class Session:
-    def __init__(self, http, url):
+    def __init__(self, http, url, startup_seconds=420):
+        self.startup_seconds = startup_seconds
         self.http = http
         self.url = url
 
@@ -31,7 +32,7 @@ class Session:
             return await response.json()
 
     async def ready(self):
-        async with asyncio.timeout(420):
+        async with asyncio.timeout(self.startup_seconds):
             while True:
                 result = await self.status()
                 if result["state"] == "ready":
@@ -61,7 +62,7 @@ async def station(base, token, **options):
         url = base.rstrip("/") + "/v1/sessions"
         async with http.post(url, json=options, allow_redirects=False) as response:
             info = await response.json()
-        session = Session(http, url + "/" + info["id"])
+        session = Session(http, url + "/" + info["id"], info.get("startup_seconds", 420))
         try:
             async with asyncio.TaskGroup() as group:
                 heartbeat = group.create_task(session.renew(info["lease_seconds"] / 3))

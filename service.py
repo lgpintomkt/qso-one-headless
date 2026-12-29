@@ -13,7 +13,14 @@ import transport
 import radio
 
 SOCKET = "/run/qso-one-headless/guest.sock"
-VERSION = "0.3.0"
+VERSION = "0.3.1"
+BOOT_SECONDS = int(os.getenv("HEADLESS_BOOT_SECONDS", "360"))
+if not 60 <= BOOT_SECONDS <= 900:
+    raise ValueError("HEADLESS_BOOT_SECONDS must be between 60 and 900")
+# Include Docker cleanup, launch and the last readiness probe.
+HANDOFF_SECONDS = BOOT_SECONDS + 210
+# Allow for onboarding, optional sign-in and client polling.
+STARTUP_SECONDS = HANDOFF_SECONDS + 150
 
 
 class Lease:
@@ -40,7 +47,7 @@ class Lease:
 
     def snapshot(self):
         return dict(id=self.id, state=self.state, stage=self.stage,
-                    lease_seconds=self.station.ttl, display=self.display,
+                    lease_seconds=self.station.ttl, startup_seconds=STARTUP_SECONDS, display=self.display,
                     audio=self.options.get("audio"), audio_ready=bool(self.voice and self.voice.ready
                     and self.state == "ready"), levels=self.voice.levels if self.voice else {},
                     frames=self.voice.stats if self.voice else {})
@@ -81,7 +88,7 @@ class Lease:
     async def guest(self):
         reader, writer = await asyncio.open_unix_connection(self.station.socket)
         try:
-            if await asyncio.wait_for(reader.readline(), 270) != b"READY\n":
+            if await asyncio.wait_for(reader.readline(), HANDOFF_SECONDS) != b"READY\n":
                 raise android.Problem("Boot failed")
 
             async def monitor():
@@ -127,7 +134,7 @@ class Station:
 
     async def status(self, request):
         return web.json_response(dict(
-            version=VERSION, busy=self.current is not None,
+            version=VERSION, boot_seconds=BOOT_SECONDS, busy=self.current is not None,
             manager_socket=Path(self.socket).is_socket(),
             modes=["ephemeral"], channels=["control", "media", "events", "audio"],
             bridge_online=self.worker.online(), display_profiles=["png", *bridge.PROFILES],

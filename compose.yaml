@@ -4,6 +4,7 @@ services:
     build: .
     environment:
       HEADLESS_TOKEN: "${HEADLESS_TOKEN:?Set HEADLESS_TOKEN}"
+      HEADLESS_BOOT_SECONDS: "${HEADLESS_BOOT_SECONDS:-360}"
       HEADLESS_BIND: "0.0.0.0"
       HEADLESS_DMR: "${HEADLESS_DMR:-0}"
       CVD_ID: "${CVD_ID:-cvd_1-1-1}"

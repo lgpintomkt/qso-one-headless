@@ -13,6 +13,9 @@ from pathlib import Path
 SOCKET = Path("/run/qso-one-headless/guest.sock")
 NAME = "qso-one-headless-disposable"
 LABEL = "org.qso-one-headless.disposable=true"
+BOOT_SECONDS = int(os.getenv("HEADLESS_BOOT_SECONDS", "360"))
+if not 60 <= BOOT_SECONDS <= 900:
+    raise ValueError("HEADLESS_BOOT_SECONDS must be between 60 and 900")
 ADB = "/android/bin/adb"
 SERIAL = "127.0.0.1:6520"
 
@@ -85,7 +88,7 @@ class GuestServer(socketserver.UnixStreamServer):
                 discard()
                 self.started = now
                 self.standby = launch(self.image, self.apk)
-                self.deadline = time.monotonic() + 180
+                self.deadline = time.monotonic() + BOOT_SECONDS
                 print("Preparing clean Android standby", flush=True)
             elif now >= self.deadline:
                 raise TimeoutError("Standby boot timed out")
@@ -146,7 +149,7 @@ class Lease(socketserver.BaseRequestHandler):
             else:
                 discard()
                 cid = launch(self.server.image, apk)
-                deadline = time.monotonic() + 180
+                deadline = time.monotonic() + BOOT_SECONDS
             last_step = None
             while time.monotonic() < deadline:
                 if select.select([sock], [], [], 1)[0]:
@@ -162,7 +165,7 @@ class Lease(socketserver.BaseRequestHandler):
                 if ready(cid, self.server.device, apk):
                     self.serve_guest(sock, started, "booting" if standby else "cold")
                     return
-            logging.error("Disposable Android boot timed out")
+            logging.error("Android boot exceeded %ss, last stage %s", BOOT_SECONDS, last_step or "unknown")
         finally:
             discard()
 

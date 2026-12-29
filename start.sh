@@ -7,5 +7,6 @@ docker image inspect "$ANDROID_IMAGE" >/dev/null
 test -c /dev/kvm && test -c /dev/net/tun || { echo "KVM and TUN required" >&2; exit 1; }
 install -d -m 0755 /run/qso-one-headless
 export CVD_ID="${CVD_ID:-cvd_1-1-1}"
+export HEADLESS_BOOT_SECONDS="${HEADLESS_BOOT_SECONDS:-360}"
 docker compose up -d --build --force-recreate --wait
 exec python3 guest_manager.py

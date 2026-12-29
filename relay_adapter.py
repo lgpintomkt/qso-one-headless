@@ -33,7 +33,7 @@ async def relay_session(browser, base, token):
 
         async def connect():
             async with session.channel("events") as events:
-                async with asyncio.timeout(420):
+                async with asyncio.timeout(session.startup_seconds):
                     async for msg in events:
                         if msg.type != WSMsgType.TEXT:
                             return

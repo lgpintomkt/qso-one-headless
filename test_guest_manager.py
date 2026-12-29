@@ -7,6 +7,27 @@ import guest_manager as manager
 
 
 class TestManager(unittest.TestCase):
+    def test_slow_boot_and_timeout(self):
+        for elapsed, succeeds in [(220, True), (361, False)]:
+            with self.subTest(elapsed=elapsed):
+                client, host = socket.socketpair()
+                with (
+                    client, host,
+                    patch.object(manager, "BOOT_SECONDS", 360),
+                    patch.object(manager, "discard") as discard,
+                    patch.object(manager, "launch", return_value="guest"),
+                    patch.object(manager, "ready", return_value=True),
+                    patch.object(manager.select, "select", return_value=([], [], [])),
+                    patch.object(manager.time, "monotonic", side_effect=[0, 0, elapsed, elapsed]),
+                    patch.object(manager.logging, "error") as error,
+                ):
+                    client.shutdown(socket.SHUT_WR)
+                    manager.Lease(host, None, SimpleNamespace(image="clean", device="cvd_1"))
+                    self.assertEqual(error.called, not succeeds)
+                    self.assertEqual(discard.call_count, 2)
+                    if succeeds:
+                        self.assertEqual(client.recv(100), b"READY\n")
+
     def test_disconnect_and_retry(self):
         server = SimpleNamespace(image="clean", device="cvd_1")
         events = []

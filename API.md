@@ -8,7 +8,7 @@ The manager serializes leases and removes the container and anonymous
 volumes on EOF. Run one manager and one API worker per station.
 
 Use a clean image compatible with HAMNET Relay's preinstalled APK setup.
-Its entrypoint must boot one Cuttlefish device within 180 seconds, stay
+Its entrypoint must boot one Cuttlefish device within the configured boot window, stay
 running and work with KVM, TUN and NET_ADMIN in the backend network namespace.
 Provide `/android/bin/adb`, `cvd fleet`, loopback ADB port 5037, serial
 `127.0.0.1:6520`, Cuttlefish HTTPS port 1443 and a matching WebRTC device ID.
@@ -21,6 +21,16 @@ are rejected. Keep the token, login and API off the public network. Use
 an authenticated encrypted tunnel across hosts. Keep ADB and Cuttlefish
 private. Direct WebRTC also needs routable ICE candidates and media ports
 between browser and guest. Compose publishes only the HTTP API.
+
+## Boot deadline
+
+HEADLESS_BOOT_SECONDS defaults to 360 seconds (range 60–900) after
+container launch, including APK installation and readiness probes. Set it
+in the launch environment for both the manager and backend. Keep the
+same value when running them separately. The API reports boot_seconds
+in health responses. Session snapshots report startup_seconds, including
+extra time for Docker operations, onboarding and optional sign-in.
+Clients must keep renewing the independent session lease during startup.
 
 ## Session flow
 
