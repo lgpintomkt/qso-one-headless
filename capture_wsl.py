@@ -230,11 +230,10 @@ if __name__ == "__main__":
         login = prompt_login()
     else:
         print("Using your saved QSO One login.", file=sys.stderr)
-    input_prompt = "Press Enter to authorize sign-in and start microphone capture. "
-    if path:
-        input_prompt = "Press Enter to sign in and use the selected setup clip. "
-    print(input_prompt, file=sys.stderr, end="", flush=True)
-    input()
+    if not path:
+        print("Press Enter to authorize sign-in and start microphone capture. ",
+              file=sys.stderr, end="", flush=True)
+        input()
     clip = bytearray()
     try:
         if path:

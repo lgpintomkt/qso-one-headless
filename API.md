@@ -753,7 +753,8 @@ Windows DPAPI CurrentUser. The encrypted pair lives in
 and source. Programs running under the same Windows identity with access
 to that file can decrypt it. Use a private account. The launcher passes the
 decrypted pair through its existing private session input only for test
-and warm, after the operator authorizes sign-in. Setup stops at the login
+and warm, after the operator authorizes the run. A selected HEADLESS_CLIP is used
+without another Enter prompt. Live capture still waits for Enter. Setup stops at the login
 screen. With no saved login, hidden prompts work as before. No plaintext
 storage fallback is provided. Deleting the local file does not change the
 account password or revoke an active session.
