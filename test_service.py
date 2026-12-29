@@ -279,6 +279,45 @@ class StationTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((await ws.receive_json(timeout=1))["pressed"])
         return ws
 
+    async def test_recording_through_station(self):
+        from aiohttp import ClientSession
+        from client import Session
+        from test_mic_test import page
+        worker = await self.prepare_ptt()
+        retry = page("Try again", "Continue without a microphone")
+        with patch.dict("os.environ", HEADLESS_MICROPHONE="1"), \
+                patch("discovery.inspect_screen", side_effect=[retry, retry, retry]), \
+                patch("android.shell", new_callable=AsyncMock) as tap:
+            async with ClientSession(headers=AUTH, raise_for_status=True) as http:
+                client = Session(http, str(self.client.make_url(self.path)))
+                heartbeat = asyncio.create_task(client.renew(.25))
+                try:
+                    result = await client.finish_setup(recording=bytes([40])*320000)
+                    self.assertEqual(result["attempted"], ["mic_test"])
+                    self.assertEqual(result["microphone"]["result"], "retry")
+                    self.assertEqual(await worker.receive_bytes(timeout=1), bytes([40])*320)
+                    tap.assert_awaited_once_with("input tap 20 30", 3)
+                    self.command.assert_not_awaited()
+                finally:
+                    heartbeat.cancel()
+                    await asyncio.gather(heartbeat, return_exceptions=True)
+
+    async def test_mic_upload(self):
+        await self.prepare_ptt()
+        raw = bytes([50])*320000
+        with patch.dict("os.environ", HEADLESS_MICROPHONE="0"):
+            r = await self.client.post(self.path + "/mic-test", headers=AUTH, data=raw)
+            self.assertEqual(r.status, 403)
+        with patch.dict("os.environ", HEADLESS_MICROPHONE="1"), patch("mic_test.play") as play:
+            for body in (b"short", bytes(320000)):
+                r = await self.client.post(self.path + "/mic-test", headers=AUTH, data=body)
+                self.assertEqual(r.status, 400)
+            play.assert_not_called()
+            play.return_value = {"result": "testing", "frames": 2000}
+            r = await self.client.post(self.path + "/mic-test", headers=AUTH, data=raw)
+            self.assertEqual(r.status, 200)
+            self.assertEqual(play.await_args.args[1], bytes(320000))
+
     async def test_ptt_disabled(self):
         with patch.dict("os.environ", HEADLESS_PTT="0"):
             r = await self.client.post("/v1/sessions", headers=AUTH, json={"ptt": True, "audio": "relay"})

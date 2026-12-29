@@ -2,7 +2,7 @@ FROM python:3.12-slim
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY service.py transport.py bridge.py ptt.py radio.py android.py discovery.py console.py console.html client.py ./
+COPY service.py transport.py bridge.py ptt.py mic_test.py radio.py android.py discovery.py console.py console.html client.py ./
 COPY worker/bridge.html worker/bridge.js worker/codec.js ./worker/
 RUN chmod 0755 /app /app/worker && chmod 0644 /app/*.py /app/console.html /app/worker/*
 USER 10001:10001

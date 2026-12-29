@@ -80,7 +80,7 @@ async function testListen(){
  }
  console.log('Relay packet framing, playback, mute and page exit checks passed');
 }
-testListen().then(testPress).then(testMicGuard).catch(error=>{console.error(error);process.exitCode=1});
+testListen().then(testPress).then(testMicGuard).then(testRecording).catch(error=>{console.error(error);process.exitCode=1});
 
 function testPress(){
  const vm=require('node:vm');
@@ -124,4 +124,31 @@ async function testMicGuard(){
  await elements.prepare.onclick();
  assert.equal(mic,1);
  console.log('Microphone preflight checks passed');
+}
+
+async function testRecording(){
+ let upload,copy,pipe,stopped=false;
+ const track={stop(){stopped=true}};
+ context.clearTimeout=()=>{};
+ context.navigator.mediaDevices.getUserMedia=async()=>({getAudioTracks:()=>[track],getTracks:()=>[track]});
+ context.window.voicePipe=(_ctx,_dest,socket)=>{pipe=socket;return {capture(){},close(){}}};
+ context.fetch=async(path,options)=>{
+  if(path==='/screen')return {ok:true,json:async()=>({application:'qso_one',screen:'microphone_setup'})};
+  assert.equal(path,'/mic-test');
+  assert(stopped);
+  upload=options.body;
+  copy=upload.slice();
+  return {ok:true,json:async()=>({result:'testing'})};
+ };
+ await elements.record.onclick();
+ for(let n=0;n<100;n++)pipe.send(new Uint8Array(320).buffer);
+ for(let n=0;n<999;n++)pipe.send(new Uint8Array(320).fill(60).buffer);
+ assert(!upload);
+ pipe.send(new Uint8Array(320).fill(60).buffer);
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(copy.length,320000);
+ assert(copy.every(v=>v===60));
+ assert(upload.every(v=>v===0));
+ assert.match(elements.micStatus.textContent,/incomplete/);
+ console.log('40-second capture, microphone shutoff and buffer clearing passed');
 }

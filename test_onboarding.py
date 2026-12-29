@@ -37,6 +37,13 @@ class NotificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(changes, ["pm grant com.qsoone.qso_one android.permission.POST_NOTIFICATIONS"
                                    " && echo QSO_NOTIFICATION_OK"])
 
+    async def test_disposable_microphone_grant(self):
+        with patch.dict(os.environ, HEADLESS_MICROPHONE="1"):
+            result, changes = await self.simulate("0", "QSO_MIC_OK")
+        self.assertEqual(changes, ["pm grant com.qsoone.qso_one android.permission.RECORD_AUDIO"
+                                   " && echo QSO_MIC_OK"])
+        self.assertEqual(result, "disabled")
+
     async def test_failed_grant_allows_inspection(self):
         for response in ("error", TimeoutError()):
             result, changes = await self.simulate("1", response)
@@ -96,6 +103,6 @@ class GuidedSetup(unittest.IsolatedAsyncioTestCase):
         async with TestServer(app) as server, ClientSession(raise_for_status=True) as http:
             session = Session(http, str(server.make_url("/")).rstrip("/"))
             for name in ("licence", "diagnostics", "login", "permission_prompt", "unknown"):
-                self.assertEqual((await session.finish_setup())["screen"], name)
+                self.assertEqual((await session.finish_setup(skip_mic=True))["screen"], name)
         self.assertEqual(steps, ["get_started", "skip_mic_test", "select:dmr",
                                  "defer_registration", "continue_ptt_tip", "skip_tour"])

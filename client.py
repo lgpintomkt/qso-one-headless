@@ -20,7 +20,15 @@ class Session:
         async with self.http.get(self.url + "/state", timeout=27) as response:
             return await response.json()
 
-    async def finish_setup(self, network="dmr"):
+    async def microphone_test(self, recording):
+        """One 40-second, 8 kHz Relay recording. Do not retry on timeout."""
+        if not isinstance(recording, (bytes, bytearray)) or len(recording) != 320000:
+            raise ValueError("Expected 320000 bytes")
+        async with self.http.post(self.url + "/mic-test", data=recording,
+                                  timeout=155, allow_redirects=False) as response:
+            return await response.json()
+
+    async def finish_setup(self, network="dmr", *, recording=None, skip_mic=False):
         """Drive only the known setup pages. Return at any operator decision."""
         if network not in ("dmr", "echolink"):
             raise ValueError("Unsupported initial network")
@@ -34,6 +42,15 @@ class Session:
             async with self.http.get(self.url + "/screen", timeout=27) as response:
                 report = await response.json()
             screen = report["screen"]
+            if screen == "microphone_setup" and (recording is not None or not skip_mic):
+                if recording is None or "mic_test" in sent:
+                    return dict(screen=screen, permission=None, attempted=sent)
+                result = await self.microphone_test(recording)
+                sent.append("mic_test")
+                if result["result"] not in ("advanced", "continue_requested"):
+                    return dict(screen=screen, permission=None, attempted=sent, microphone=result)
+                await asyncio.sleep(.8)
+                continue
             step = steps.get(screen)
             if (not step or step in sent or step not in report["actions"]
                     or report["application"] != "qso_one"):

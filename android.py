@@ -126,6 +126,12 @@ async def prepare(notify, *, licensed=False, private=None, attempted=None):
                                  else "unconfirmed")
             except (TimeoutError, OSError, Problem, a.IncompleteReadError):
                 notifications = "unconfirmed"
+        if os.getenv("HEADLESS_MICROPHONE") == "1":
+            await notify("Setting QSO One microphone permission")
+            reply = await shell(f"pm grant {PKG} android.permission.RECORD_AUDIO"
+                                " && echo QSO_MIC_OK", 6)
+            if reply.strip() != "QSO_MIC_OK":
+                await notify("Android microphone permission unconfirmed")
         await notify("Opening QSO One")
         result = await shell(f"am start -W -n {PKG}/.MainActivity", 30)
         if "Error" in result or "Exception" in result:

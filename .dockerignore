@@ -7,6 +7,7 @@
 !bridge.py
 !radio.py
 !ptt.py
+!mic_test.py
 
 !discovery.py
 !console.py

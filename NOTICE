@@ -10,3 +10,7 @@ Headless dated 2026-12-29. No APK or station image is bundled.
 bridge.py, the adaptive frame loop in transport.py and the Chromium worker
 under worker/ adapt HAMNET Relay station.py, web/ and deploy/audio/ from
 the same revision. Adapted for per-lease media on 2026-12-29.
+
+The optional guest microphone grant and Discovery capture adapt
+deploy/wsl/boot.sh and web/mic-check.js from the HAMNET Relay revision
+above. Headless adds buffered setup playback and API controls (2026-12-29).

@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import secrets
 import time
+import mic_test
 
 from aiohttp import web, WSMsgType, ClientError
 from client import station
@@ -141,6 +142,7 @@ class Console:
         if request.path == "/rx":
             return await self.listen(request)
         if request.path == "/frame":
+            headers["X-Mic-Test"] = "1" if self.rx and mic_test.enabled() else "0"
             headers["X-PTT"] = "1" if self.ptt else "0"
             headers["X-Audio"] = "relay" if self.rx else "off"
             if not self.image or request.query.get("since") == str(self.serial):
@@ -148,6 +150,24 @@ class Console:
             return web.Response(body=self.image, content_type="image/png",
                                 headers={**headers, "X-Frame": str(self.serial)})
         self.last = time.monotonic()
+        if request.path == "/mic-test":
+            if not mic_test.enabled() or not self.rx:
+                raise web.HTTPForbidden()
+            if self.setup_lock.locked():
+                raise web.HTTPConflict(text="Setup still running.")
+            try:
+                async with self.setup_lock:
+                    clip = await mic_test.recording(request)
+                    try:
+                        result = await self.session.microphone_test(clip)
+                    finally:
+                        clip[:] = bytes(len(clip))
+                    if result["result"] in ("continue_requested", "advanced"):
+                        await asyncio.sleep(.8)
+                        result["setup"] = await self.session.finish_setup()
+                    return web.json_response(result, headers=headers)
+            except (ClientError, TimeoutError, RuntimeError, asyncio.IncompleteReadError):
+                raise web.HTTPConflict(text="Test unconfirmed. Inspect Android.")
         if request.path == "/setup":
             if self.setup_lock.locked():
                 raise web.HTTPConflict(text="Setup already running")
@@ -223,7 +243,7 @@ class Console:
         app = web.Application(client_max_size=4096)
         for path in ("/", "/frame", "/screen", "/state", "/rx", "/codec.js", "/ptt"):
             app.router.add_get(path, self.handle, allow_head=False)
-        for path in ("/input", "/setup", "/end", "/hangup", "/onboarding", "/navigation"):
+        for path in ("/input", "/mic-test", "/setup", "/end", "/hangup", "/onboarding", "/navigation"):
             app.router.add_post(path, self.handle)
         return app
 

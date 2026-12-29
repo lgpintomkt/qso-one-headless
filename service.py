@@ -13,9 +13,10 @@ import bridge
 import transport
 import radio
 import ptt
+import mic_test
 
 SOCKET = "/run/qso-one-headless/guest.sock"
-VERSION = "0.5.4"
+VERSION = "0.5.5"
 BOOT_SECONDS = int(os.getenv("HEADLESS_BOOT_SECONDS", "360"))
 if not 60 <= BOOT_SECONDS <= 900:
     raise ValueError("HEADLESS_BOOT_SECONDS must be between 60 and 900")
@@ -148,7 +149,7 @@ class Station:
             bridge_online=self.worker.online(), display_profiles=["png", *bridge.PROFILES],
             audio_formats=bridge.FORMATS,
             automation=["onboarding", "login_form", "screen_state", "screen_inspection"],
-            experimental_ptt=ptt_enabled, experimental_dmr=self.dmr, max_sessions=1))
+            microphone_test=mic_test.enabled(), experimental_ptt=ptt_enabled, experimental_dmr=self.dmr, max_sessions=1))
 
     async def create(self, request):
         try:
@@ -206,8 +207,11 @@ class Station:
         lease = self.lookup(request)
         change = request.method == "POST"
         onboarding = request.path.endswith(("/onboarding", "/navigation"))
+        test = request.path.endswith("/mic-test")
+        if test and (not mic_test.enabled() or lease.options.get("audio") != "relay"):
+            raise web.HTTPForbidden(text="Microphone test requires opt-in and Relay audio")
         hangup = request.path.endswith("/hangup")
-        if change and not onboarding and not self.dmr and not (
+        if change and not test and not onboarding and not self.dmr and not (
                 hangup and os.getenv("HEADLESS_HANGUP") == "1"):
             raise web.HTTPForbidden(text="DMR actions disabled")
         destination = None
@@ -236,7 +240,7 @@ class Station:
                     or type(data["talkgroup"]) is not int or not 1 <= data["talkgroup"] <= 16777215):
                 raise web.HTTPBadRequest(text="Expected a BrandMeister DMR talkgroup")
             destination = data["talkgroup"]
-        elif change and request.can_read_body:
+        elif change and not test and request.can_read_body:
             raise web.HTTPBadRequest(text="Disconnect takes no body")
 
         if (lease.state != "ready" or lease.stop.is_set() or lease.guard.locked()
@@ -245,8 +249,14 @@ class Station:
             raise web.HTTPConflict(text="Station not available for inspection")
         lease.channels["radio"] = asyncio.current_task()
         try:
-            async with lease.guard, asyncio.timeout(90 if change else 23):
+            async with lease.guard, asyncio.timeout(150 if test else 90 if change else 23):
                 try:
+                    if test:
+                        clip = await mic_test.recording(request)
+                        try:
+                            return web.json_response(await mic_test.play(lease, clip))
+                        finally:
+                            clip[:] = bytes(len(clip))
                     if onboarding:
                         navigation = (data["action"] == "open_master_picker" or
                                       data["action"].startswith(("provider:", "network:")))
@@ -364,7 +374,7 @@ def build(token, socket=SOCKET, ttl=60, *, worker=None, serve_worker=False, dmr=
     app.router.add_delete(path, station.delete)
     app.router.add_get(path + "/state", station.radio_request, allow_head=False)
     app.router.add_get(path + "/screen", station.radio_request, allow_head=False)
-    for action in ("connect", "disconnect", "hangup", "onboarding", "navigation"):
+    for action in ("mic-test", "connect", "disconnect", "hangup", "onboarding", "navigation"):
         app.router.add_post(path + "/" + action, station.radio_request)
     app.router.add_post(path + "/heartbeat", station.heartbeat)
     app.router.add_get(path + "/{kind:events|control|media|audio|ptt}", station.channel)

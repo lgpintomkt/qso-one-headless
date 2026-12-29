@@ -17,6 +17,10 @@ pre{height:39vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;backgr
 <header><b>QSO One &nbsp; / &nbsp; <strong>Discovery</strong></b><button id="end">End session</button></header>
 <main><figure><img id="live" draggable="false" alt="Waiting for Android"></figure>
 <section>
+<fieldset id="micSetup" hidden><legend>Android microphone setup</legend>
+<p>On the microphone test screen, read aloud for 40 seconds. This records in memory and sends the clip to the local station for up to two passes.</p>
+<button id="record">Record 40 s and run test</button>
+<p id="micStatus" role="status"></p></fieldset>
 <fieldset id="transmit" hidden><legend>Live BrandMeister PTT</legend>
 <div><input id="tg" aria-label="Active talkgroup" placeholder="Active talkgroup" inputmode="numeric" maxlength="8">
 <button id="prepare">Prepare mic</button>
@@ -93,6 +97,82 @@ $('listen').onclick=async()=>{
   }
  }catch(e){if(listener===current)stopAudio('Audio stopped. Check the session and try Listen again.')}
 };
+let testCapture;
+function stopTest(t,message){
+ if(!t||testCapture!==t)return;
+ testCapture=null;
+ clearTimeout(t.timer);
+ t.pipe?.close();
+ t.stream?.getTracks().forEach(track=>track.stop());
+ t.ctx?.close().catch(()=>{});
+ t.clip.fill(0);
+ busy=false;
+ $('record').disabled=false;
+ $('record').textContent='Record 40 s and run test';
+ $('micStatus').textContent=message;
+}
+async function submitTest(t){
+ t.uploading=true;
+ clearTimeout(t.timer);
+ t.pipe.close();t.pipe=null;
+ t.stream.getTracks().forEach(track=>{track.onended=null;track.stop()});
+ $('record').disabled=true;
+ $('micStatus').textContent='Running both meter stages. Waiting for Continue…';
+ try{
+  const req=fetch('/mic-test',{method:'POST',headers:{'X-Discovery':sessionStorage.keyValue||'',
+   'Content-Type':'application/octet-stream'},body:t.clip});
+  t.clip.fill(0);
+  const r=await req;
+  if(!r.ok)throw Error('Test unconfirmed. Inspect Android.');
+  const result=await r.json();
+  stopTest(t,result.setup?'Setup reached '+result.setup.screen+'.':
+    'Test incomplete ('+result.result+'). Inspect Android. No skip requested.');
+ }catch(e){stopTest(t,e.message)}
+}
+$('record').onclick=async()=>{
+ if(testCapture){
+  if(!testCapture.uploading)stopTest(testCapture,'Cancelled. Recording discarded.');
+  return;
+ }
+ if(tx||busy||ended)return;
+ busy=true;
+ const t=testCapture={clip:new Uint8Array(320000),offset:0,peak:0};
+ $('record').textContent='Cancel recording';
+ $('micStatus').textContent='Checking Android microphone setup…';
+ try{
+  t.ctx=new AudioContext();
+  await t.ctx.resume();
+  await t.ctx.audioWorklet.addModule('/codec.js');
+  const report=await (await api('screen')).json();
+  if(t!==testCapture)return;
+  if(report.screen!=='microphone_setup'||report.application!=='qso_one')
+   return stopTest(t,'Reach QSO One microphone setup first.');
+  if(listener)stopAudio();
+  const stream=await navigator.mediaDevices.getUserMedia({audio:true});
+  if(t!==testCapture){stream.getTracks().forEach(track=>track.stop());return}
+  t.stream=stream;
+  stream.getAudioTracks()[0].onended=()=>stopTest(t,'Microphone stopped.');
+  t.timer=setTimeout(()=>stopTest(t,'Recording timed out.'),55000);
+  t.pipe=window.voicePipe(t.ctx,t.ctx.destination,{
+   readyState:1,bufferedAmount:0,send(data){
+    if(testCapture!==t||t.uploading||data.byteLength!==320)return;
+    for(const x of new Int8Array(data))t.peak=Math.max(t.peak,Math.abs(x));
+    if(!t.offset&&t.peak<23){
+     $('micStatus').textContent='Speak now. Waiting for microphone input…';return;
+    }
+    t.clip.set(new Uint8Array(data),t.offset);
+    t.offset+=320;
+    if(t.offset%8000===0)$('micStatus').textContent='Recording '+(t.offset/8000)+' / 40 s. Keep speaking.';
+    if(t.offset===t.clip.length)void submitTest(t);
+   }
+  });
+  t.pipe.capture(stream);
+  $('micStatus').textContent='Speak continuously for 40 seconds.';
+ }catch{stopTest(t,'Could not start recording. Check microphone permission and Android.')}
+};
+function cancelRecording(){
+ if(testCapture&&!testCapture.uploading)stopTest(testCapture,'Recording cancelled.');
+}
 let tx;
 function finish(t,message){
  if(!t||t!==tx)return;
@@ -119,6 +199,7 @@ function release(){
 }
 $('prepare').onclick=async()=>{
  if(tx)return release();
+ if(testCapture)return;
  const group=Number($('tg').value);
  if(!/^[1-9][0-9]{0,7}$/.test($('tg').value)||group>16777215){
   $('txstate').textContent='Enter the active talkgroup number.';return;
@@ -185,12 +266,13 @@ $('hold').onpointerup=$('hold').onpointercancel=$('hold').onlostpointercapture=e
  if(tx?.pointer===e.pointerId)release();
 };
 window.onblur=()=>{if(tx?.ws)release()};
-document.onvisibilitychange=()=>{if(document.hidden)release()};
-window.onpagehide=()=>{release();stopAudio()};
+document.onvisibilitychange=()=>{if(document.hidden){release();cancelRecording()}};
+window.onpagehide=()=>{cancelRecording();release();stopAudio()};
 async function poll(){
  if(ended)return;
  try{
   const r=await api('frame?since='+frame);
+  $('micSetup').hidden=r.headers.get('X-Mic-Test')!=='1';
   $('transmit').hidden=r.headers.get('X-PTT')!=='1';
   $('monitor').hidden=r.headers.get('X-Audio')!=='relay';
   if(r.status===200&&!down&&!ended){
@@ -312,7 +394,7 @@ $('json').onclick=()=>save(new Blob([JSON.stringify(fixture,null,2)]),'json');
 $('xml').onclick=()=>save(new Blob([fixture.xml]),'xml');
 $('png').onclick=()=>save(blob,'png');
 $('end').onclick=async()=>{
- release();
+ cancelRecording();release();
  try{await api('end',{});ended=true;stopAudio();sessionStorage.removeItem('keyValue');URL.revokeObjectURL(img.src);document.body.textContent='Session ended. Check cleanup in the terminal.'}
  catch(e){say(e.message)}
 };

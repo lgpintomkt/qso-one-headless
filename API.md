@@ -469,7 +469,7 @@ prompts before login can end the session.
 
 After startup the console calls Python Session.finish_setup(network="dmr").
 The helper uses GET /screen and POST /onboarding. It defers updates, advances
-welcome, skips the failed microphone test when offered, selects the requested
+welcome, pauses for microphone setup by default, selects the requested
 initial network (DMR or EchoLink), defers registration, acknowledges the PTT
 tip and skips the introductory tour. Selecting a network may use saved login
 details. The helper stops at manual decisions, login, permission requests
@@ -479,3 +479,40 @@ screen before resuming after any error. No talkgroup is joined by this helper.
 Prepare mic checks /state before requesting browser microphone access. The
 PTT socket independently rechecks the Android panel. Android microphone
 permission and browser permission remain separate operator decisions.
+
+## Microphone setup (0.5.5)
+
+Enable HEADLESS_MICROPHONE=1 on the backend to request Android RECORD_AUDIO
+for QSO One at launch in the disposable guest. The default is off. Browser
+microphone consent remains independent. This option enables the session's
+POST /mic-test endpoint. Check the station microphone_test capability and
+request audio="relay" when creating a session. Wait for audio_ready.
+
+A trusted gateway can record before opening the station and call
+`await session.finish_setup(network="dmr", recording=clip)` with a bytes
+or bytearray object. The helper posts it only on microphone_setup. Dispose
+of your copy afterwards. Without a clip the helper pauses on this screen.
+Use skip_mic=True only to explicitly skip a failed test instead.
+
+POST /mic-test takes application/octet-stream with Content-Length 320000
+and no content encoding. Supply exactly 1,000 consecutive 320-byte
+Relay packets (40 seconds at 8 kHz, mono, signed logarithmic samples).
+Use a 155-second client timeout and renew the lease concurrently. Never
+log this request body, cache it or automatically retry it.
+
+The station rechecks the wizard and bridge under the same lock as radio
+control and PTT. It can tap Try again, play one clip up to twice while
+the test remains visible and then request the enabled Continue action.
+Do not control the guest separately during playback. Screen changes are
+detected by polling and can take several seconds. The helper never keys
+PTT. An upload is accepted for at most one attempt per lease. A response
+includes frames sent and result. Only advanced means the network picker
+was observed. For continue_requested inspect the next screen. Results
+testing, retry, start and unknown do not establish success. Do not infer
+success from either meter, the number of frames or elapsed time.
+
+Discovery provides **Record 40 s and run test** after explicit Android
+opt-in. Capture starts after local input is detected. Speak throughout.
+The browser stops its local mic before uploading. The client and service
+keep the recording in memory and clear their working buffers. They write
+no recording file. This does not control Android app, browser or OS storage.
