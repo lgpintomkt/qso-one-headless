@@ -17,7 +17,7 @@ import ptt
 import mic_test
 
 SOCKET = "/run/qso-one-headless/guest.sock"
-VERSION = "0.7.2"
+VERSION = "0.7.3"
 BOOT_SECONDS = int(os.getenv("HEADLESS_BOOT_SECONDS", "360"))
 if not 60 <= BOOT_SECONDS <= 900:
     raise ValueError("HEADLESS_BOOT_SECONDS must be between 60 and 900")
@@ -392,7 +392,8 @@ class Station:
             except ValueError:
                 raise web.HTTPBadRequest()
             auto = (request.path.endswith("/onboarding") and isinstance(data, dict)
-                    and set(data) == {"next"} and data["next"] in ("dmr", "echolink"))
+                    and set(data) in ({"next"}, {"next", "skip_mic"})
+                    and type(data.get("skip_mic", False)) is bool and data["next"] in ("dmr", "echolink"))
             if not auto and (not isinstance(data, dict) or set(data) != {"action"}
                              or not isinstance(data["action"], str)):
                 raise web.HTTPBadRequest()
@@ -464,7 +465,8 @@ class Station:
                             if lease.mic_progress["phase"] in ("uploading", "checking", "warming", "playing", "confirming_retry"):
                                 lease.mic_progress["phase"] = "interrupted"
                     if onboarding and auto:
-                        result = await discovery.next_setup(data["next"], lease.attempted_steps)
+                        result = await discovery.next_setup(data["next"], lease.attempted_steps,
+                                                            skip_mic=data.get("skip_mic", False))
                         return web.json_response(result, status=202 if "attempted" in result else 200)
                     if onboarding:
                         navigation = (data["action"] == "open_master_picker" or

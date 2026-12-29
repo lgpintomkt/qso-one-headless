@@ -97,7 +97,7 @@ class StationTest(unittest.IsolatedAsyncioTestCase):
                                  "HTTP 409 at mic-test screen_changed frames=0")
                 self.command.assert_not_awaited()
 
-    async def lifecycle_case(self, *, blocked=False, absent=False, deferred=False, standby=False):
+    async def lifecycle_case(self, *, blocked=False, absent=False, deferred=False, standby=False, quick=False):
         import lifecycle
         import radio
         from test_mic_test import page
@@ -123,6 +123,9 @@ class StationTest(unittest.IsolatedAsyncioTestCase):
         retry = page("Try again", "Continue without a microphone")
         done = page("Finish")
         pages = [retry, retry, done, done, dict(screen="dmr_directory", application="qso_one", actions=[])]
+        if quick:
+            pages = [page(), retry, pages[-1]]
+            playback = self.enterContext(patch("mic_test.play"))
         self.enterContext(patch("discovery.inspect_screen", side_effect=pages))
         ready = dict(provider_status="on", call_type="group")
         directory = radio.Screen("dmr_directory", targets={9 if absent else 268401: (606, 792)}, **ready)
@@ -131,7 +134,7 @@ class StationTest(unittest.IsolatedAsyncioTestCase):
         change = self.enterContext(patch("radio.change", side_effect=[
             active, radio.Screen("dmr_directory", "disconnected", **ready)]))
         stages = []
-        clip = bytearray([40])*320000
+        clip = bytearray() if quick else bytearray([40])*320000
         task = asyncio.create_task(peer())
         try:
             reader = None
@@ -146,10 +149,10 @@ class StationTest(unittest.IsolatedAsyncioTestCase):
                     async with asyncio.timeout(2):
                         while (await (await self.client.get("/v1/station", headers=AUTH)).json())["standby"]["state"] != "ready":
                             await asyncio.sleep(.01)
-                reader = lambda private: (["email", "password"], lambda: clip)
+                reader = lambda private: (["email", "password"], lambda: self.fail("read clip") if quick else clip)
             run = lifecycle.exercise(str(self.client.make_url("/")).rstrip("/"), TOKEN,
                                      login=["email", "password"], licensed=True, private=True,
-                                     recording=clip, input_reader=reader, emit=lambda stage, **kw: stages.append(stage))
+                                     recording=clip, input_reader=reader, skip_mic=quick, emit=lambda stage, **kw: stages.append(stage))
             if absent or blocked:
                 with self.assertRaises(ExceptionGroup) as error:
                     await run
@@ -161,6 +164,10 @@ class StationTest(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("PTT readiness verified", stages)
                 self.assertEqual(stages[-1], "Station released")
             login.assert_awaited_once()
+            if quick:
+                playback.assert_not_awaited()
+                self.assertNotIn("Calibration", stages)
+                self.assertNotIn("Recording received", stages)
             self.assertFalse(any(clip))
             self.assertEqual(change.await_args_list, [] if absent else [
                 call(268401), call(None, expected_group=268401)])
@@ -169,6 +176,23 @@ class StationTest(unittest.IsolatedAsyncioTestCase):
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+
+    async def test_quick_lifecycle(self):
+        await self.lifecycle_case(deferred=True, standby=True, quick=True)
+        self.assertEqual((await self.client.delete("/v1/standby", headers=AUTH)).status, 204)
+
+    async def test_fast_skip_requires_opt_in_and_taps_once(self):
+        from test_mic_test import page
+        await self.create()
+        await self.wait()
+        with patch("android.verify_focus"), patch("android.shell") as shell, patch(
+                "discovery.inspect_screen", return_value=page("Continue without a microphone")):
+            for body, expected in [({"next":"dmr"}, 200), ({"next":"dmr", "skip_mic":1}, 400),
+                                   ({"next":"dmr", "skip_mic":True}, 202),
+                                   ({"next":"dmr", "skip_mic":True}, 200)]:
+                response = await self.client.post(self.path+"/onboarding", headers=AUTH, json=body)
+                self.assertEqual(response.status, expected)
+            shell.assert_awaited_once_with("input tap 20 30", 3)
 
     async def test_standby_lifecycle(self):
         await self.lifecycle_case(deferred=True, standby=True)

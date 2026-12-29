@@ -215,7 +215,10 @@ if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--record" and sys.stdin.isatty():
         save_clip(sys.argv[2])
         sys.exit(0)
-    path = os.getenv("HEADLESS_CLIP")
+    quick = sys.argv[1:2] == ["--quick"]
+    if quick:
+        del sys.argv[1]
+    path = None if quick else os.getenv("HEADLESS_CLIP")
     if sys.argv[1:] == ["--check"] and path:
         try:
             checked = load_clip(path)
@@ -230,7 +233,7 @@ if __name__ == "__main__":
         login = prompt_login()
     else:
         print("Using your saved QSO One login.", file=sys.stderr)
-    if not path:
+    if not path and not quick:
         print("Press Enter to authorize sign-in and start microphone capture. ",
               file=sys.stderr, end="", flush=True)
         input()
@@ -242,6 +245,8 @@ if __name__ == "__main__":
         sys.stdout.buffer.write(json.dumps(config).encode() + b"\n")
         sys.stdout.buffer.flush()
         del config, login
+        if quick:
+            sys.exit(0)
         if not path:
             capture(clip)
             clip_summary(clip)

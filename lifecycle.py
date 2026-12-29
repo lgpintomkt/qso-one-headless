@@ -106,13 +106,14 @@ def check_clip(recording):
 
 
 
-async def exercise(base, token, *, login, licensed, private, recording, group=268401, emit=report, input_reader=None):
+async def exercise(base, token, *, login, licensed, private, recording, group=268401, emit=report, input_reader=None, skip_mic=False):
     """The caller supplies a mutable buffer and grants exclusive use of it."""
     require(isinstance(recording, bytearray), "Expected a mutable recording")
     try:
         require(licensed is True and type(private) is bool, "Explicit account choices required")
         require(type(group) is int and 1 <= group <= 16777215, "Invalid group")
-        if input_reader is None:
+        require(type(skip_mic) is bool and not (skip_mic and recording), "Conflicting microphone choices")
+        if input_reader is None and not skip_mic:
             check_clip(recording)
         caps = await overview(base, token)
         require(not caps["busy"] and caps["bridge_online"] and caps["manager_socket"],
@@ -135,9 +136,12 @@ async def exercise(base, token, *, login, licensed, private, recording, group=26
                 emit("Submitting login")
                 await session.login(login)
                 del login
-                recording = await asyncio.to_thread(read_clip)
-                check_clip(recording)
-                emit("Recording received")
+                if skip_mic:
+                    emit("Skipping calibration, no recording requested")
+                else:
+                    recording = await asyncio.to_thread(read_clip)
+                    check_clip(recording)
+                    emit("Recording received")
             status = await session.ready()
             emit("Sign-in form closed", timings=status.get("timings", {}))
             require(status["display"] == "off", "Unexpected display")
@@ -149,7 +153,8 @@ async def exercise(base, token, *, login, licensed, private, recording, group=26
             emit("Station ready, running onboarding")
             try:
                 setup = await session.finish_setup(
-                    recording=recording, fast=True, on_mic=lambda result: emit("Calibration", **result))
+                    recording=None if skip_mic else recording, skip_mic=skip_mic, fast=True,
+                    on_mic=lambda result: emit("Calibration", **result))
             except ClientResponseError as error:
                 if error.request_info.url.path.endswith("/mic-test"):
                     try:
@@ -229,14 +234,15 @@ if __name__ == "__main__":
         require(not sys.stdin.isatty(), "Use the WSL launcher")
         base = "http://127.0.0.1:8787"
         token = os.environ["HEADLESS_TOKEN"]
-        if sys.argv[1:] in (["--prepare"], ["--setup-only"]):
+        if sys.argv[1:] in (["--prepare"], ["--setup-only"], ["--quick"]):
             require(os.getenv("HEADLESS_PRIVATE") in ("0", "1") and
                     os.getenv("HEADLESS_LICENSED") == "1", "Explicit choices required")
             if sys.argv[1:] == ["--setup-only"]:
                 asyncio.run(setup_only(base, token, os.environ["HEADLESS_PRIVATE"] == "1"))
                 sys.exit(0)
             asyncio.run(exercise(base, token, login=None, recording=bytearray(), licensed=True,
-                                 private=os.environ["HEADLESS_PRIVATE"] == "1", input_reader=read_input))
+                                 private=os.environ["HEADLESS_PRIVATE"] == "1", input_reader=read_input,
+                                 skip_mic=sys.argv[1:] == ["--quick"]))
         else:
             require(not sys.argv[1:], "Invalid mode")
             config = json.loads(sys.stdin.buffer.readline(2048))

@@ -492,7 +492,7 @@ A trusted gateway can record before opening the station and call
 `await session.finish_setup(network="dmr", recording=clip)` with a bytes
 or bytearray object. The helper posts it only on microphone_setup. Dispose
 of your copy afterwards. Without a clip the helper pauses on this screen.
-Use skip_mic=True only to explicitly skip a failed test instead.
+Use skip_mic=True to request the app’s explicit microphone skip action.
 
 POST /mic-test takes application/octet-stream with Content-Length 320000
 and no content encoding. Supply exactly 1,000 consecutive 320-byte
@@ -662,7 +662,7 @@ session.finish_setup(recording=clip, fast=True) after the bridge is ready.
 POST /onboarding with {"next":"dmr"} or {"next":"echolink"} makes one
 fresh screen inspection under the station guard and applies at most one
 known setup action. It returns 202 for a tap or 200 for a stopping point.
-It cannot skip microphone calibration, submit credentials, accept licence
+By default it pauses at microphone calibration. It cannot submit credentials, accept licence
 terms, set diagnostics, connect a group or trigger PTT. The action-based
 onboarding endpoint remains available. Do not retry an uncertain POST.
 
@@ -799,3 +799,17 @@ only the affected read up to twice, with new foreground checks. Focus loss
 interrupts the test. Do not retry the POST automatically. Bridge frame
 counts describe audio delivery to the bridge. They cannot establish that
 Android heard the clip. Check meterMaxPct when meter samples are available.
+
+### Optional microphone skip (0.7.3)
+
+Use `await session.finish_setup(network="dmr", fast=True, skip_mic=True)`
+without a recording, or send `{"next":"dmr","skip_mic":true}` to the session
+onboarding endpoint for each step. The service taps “Continue without a
+microphone” once when the wizard exposes the enabled button. If that
+control is missing, the Python client waits up to five additional wizard
+observations and returns the observed screen. It does not submit audio.
+
+The WSL quick mode retains Android microphone permission and the audio
+bridge for the PTT readiness check. It ignores HEADLESS_CLIP and skips
+local capture. A successful preflight cannot establish that QSO One sends
+microphone audio after skipping. Use persistent mode for calibration.

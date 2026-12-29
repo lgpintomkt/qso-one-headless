@@ -305,7 +305,7 @@ def classify(controls):
         if len(buttons) == 1 and labels == {"finish"}:
             add("finish_mic_test", "finish")
             return "microphone_complete", actions
-        if labels == {"try again", "continue without a microphone"}:
+        if labels in ({"try again", "continue without a microphone"}, {"continue without a microphone"}):
             add("skip_mic_test", "continue without a microphone")
         return "microphone_setup", actions
     if PICKER in titles:
@@ -327,7 +327,7 @@ async def advance(action, attempted):
     return await apply_step(await inspect_screen(), action, attempted)
 
 
-async def next_setup(network, attempted):
+async def next_setup(network, attempted, *, skip_mic=False):
     """One fresh inspection under the station guard. No saved coordinates."""
     report = await inspect_screen()
     name = report["screen"]
@@ -336,6 +336,8 @@ async def next_setup(network, attempted):
               "initial_network_picker": "select:" + network,
               "network_registration": "defer_registration",
               "hardware_ptt_tip": "continue_ptt_tip", "screen_tour": "skip_tour"}.get(name)
+    if skip_mic and name == "microphone_setup":
+        action = "skip_mic_test"
     if action and action in report["actions"] and name not in attempted:
         result = await apply_step(report, action, attempted)
         if result:

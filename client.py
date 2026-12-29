@@ -55,12 +55,16 @@ class Session:
                  "initial_network_picker": "select:" + network,
                  "network_registration": "defer_registration",
                  "hardware_ptt_tip": "continue_ptt_tip", "screen_tour": "skip_tour"}
-        if fast and skip_mic:
-            raise ValueError("Fast setup requires manual or recorded calibration")
+        if type(skip_mic) is not bool or (skip_mic and recording is not None):
+            raise ValueError("Choose either calibration or microphone skip")
+        options = {"next": network}
+        if skip_mic:
+            options["skip_mic"] = True
         sent = []
-        for _ in range(len(steps) + 1):
+        waits = 0
+        for _ in range(len(steps) + 1 + (5 if skip_mic else 0)):
             if fast:
-                async with self.http.post(self.url + "/onboarding", json={"next": network},
+                async with self.http.post(self.url + "/onboarding", json=options,
                                           timeout=30, allow_redirects=False) as response:
                     report = await response.json()
                 if "attempted" in report:
@@ -85,6 +89,13 @@ class Session:
                             raise
                         await asyncio.sleep(1)
             screen = report["screen"]
+            if screen == "microphone_setup" and fast and skip_mic:
+                # The wizard can listen for a while before showing the skip button.
+                if "skip_mic_test" not in sent and waits < 5 and report["application"] == "qso_one":
+                    waits += 1
+                    await asyncio.sleep(.8)
+                    continue
+                return dict(screen=screen, permission=None, attempted=sent)
             if screen == "microphone_setup" and (recording is not None or not skip_mic):
                 if recording is None or "mic_test" in sent:
                     return dict(screen=screen, permission=None, attempted=sent)
