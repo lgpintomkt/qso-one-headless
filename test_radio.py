@@ -146,7 +146,7 @@ class MyTalkgroups(unittest.TestCase):
 
 class CallPanelTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        self.enterContext(patch("android.verify_focus", new_callable=AsyncMock))
+        self.focus = self.enterContext(patch("android.verify_focus", new_callable=AsyncMock))
         self.shell = self.enterContext(patch("android.shell", new_callable=AsyncMock))
         self.dump = self.enterContext(patch("android.form_xml", new_callable=AsyncMock))
         self.enterContext(patch("radio.asyncio.sleep", new_callable=AsyncMock))
@@ -205,6 +205,29 @@ class CallPanelTest(unittest.IsolatedAsyncioTestCase):
                     xml.replace("Stop listening to", "Connect to")):
             self.assertFalse(radio.inspect(bad).targets)
         self.dump.return_value = xml.replace("268401", "268402")
+        with self.assertRaises(radio.Rejected):
+            await radio.change(None, expected_group=268401)
+        self.shell.assert_not_awaited()
+
+    async def test_empty_dump_retry_never_repeats_input(self):
+        self.dump.side_effect = [self.xml, "", self.xml, "", self.directory, self.directory]
+        result = await radio.change(None, expected_group=268401)
+        self.assertEqual(result.connection, "disconnected")
+        self.shell.assert_awaited_once_with("input tap 632 267", 3)
+        self.assertEqual(self.focus.await_count, 13)
+
+    async def test_repeated_empty_dump_blocks_input(self):
+        self.dump.side_effect = [self.xml, "", "  "]
+        with self.assertRaises(android.Problem):
+            await radio.change(None, expected_group=268401)
+        self.shell.assert_not_awaited()
+
+    async def test_different_named_group(self):
+        named = self.xml.replace("TG 268401", "TG 9").replace(
+            "Stop listening to", "Stop listening to Local").replace(
+            'content-desc="268401"', 'content-desc="Local&#10;9&#10;active recently"')
+        self.assertEqual(radio.inspect(named).talkgroup, 9)
+        self.dump.return_value = named
         with self.assertRaises(radio.Rejected):
             await radio.change(None, expected_group=268401)
         self.shell.assert_not_awaited()

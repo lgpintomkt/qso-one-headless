@@ -356,3 +356,10 @@ to the search directory and have a scan control. The foreground panel must
 contain Recently heard, PTT and the associated TX control. Conflicting
 TG labels, explicit transmission or disconnection in progress, and
 ambiguous targets prevent a tap. The idle Listening caption is optional.
+
+### Empty radio observations (0.4.8)
+
+An empty UIAutomator result during radio observation gets one fresh read
+within the existing deadline, including foreground checks. This never repeats
+an input command. On a group mismatch inspect the current call and explicitly
+request its ID only if that is the intended destination to disconnect.

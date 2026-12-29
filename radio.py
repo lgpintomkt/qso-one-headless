@@ -265,10 +265,15 @@ def inspect(xml):
 
 
 async def observe():
-    await android.verify_focus()
-    xml = await android.form_xml(seconds=15)
-    await android.verify_focus()
-    return inspect(xml)
+    for attempt in range(2):
+        await android.verify_focus()
+        xml = await android.form_xml(seconds=15)
+        await android.verify_focus()
+        if xml.strip():
+            return inspect(xml)
+        if not attempt:
+            await asyncio.sleep(.5)
+    raise android.Problem("Empty UI hierarchy")
 
 
 async def change(destination, *, expected_group=None):
