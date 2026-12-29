@@ -3,7 +3,7 @@ import asyncio
 import os
 from contextlib import asynccontextmanager
 
-from aiohttp import ClientSession, ClientTimeout
+from aiohttp import ClientResponseError, ClientSession, ClientTimeout
 
 
 class Session:
@@ -39,8 +39,15 @@ class Session:
                  "hardware_ptt_tip": "continue_ptt_tip", "screen_tour": "skip_tour"}
         sent = []
         for _ in range(len(steps) + 1):
-            async with self.http.get(self.url + "/screen", timeout=27) as response:
-                report = await response.json()
+            for attempt in range(3):
+                try:
+                    async with self.http.get(self.url + "/screen", timeout=27) as response:
+                        report = await response.json()
+                    break
+                except ClientResponseError as error:
+                    if error.status not in (503, 504) or attempt == 2:
+                        raise
+                    await asyncio.sleep(1)
             screen = report["screen"]
             if screen == "microphone_setup" and (recording is not None or not skip_mic):
                 if recording is None or "mic_test" in sent:
@@ -67,6 +74,11 @@ class Session:
         data = {"network": "dmr", "server": "brandmeister", "talkgroup": talkgroup}
         async with self.http.post(self.url + "/connect", json=data, timeout=95,
                                   allow_redirects=False) as response:
+            return await response.json()
+
+    async def hangup(self, group):
+        async with self.http.post(self.url + "/hangup", json={"talkgroup": group},
+                                  timeout=95, allow_redirects=False) as response:
             return await response.json()
 
     async def disconnect(self):

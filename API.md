@@ -557,3 +557,41 @@ directory_unverified and control_overlap. Station reasons are lease_inactive,
 audio_unavailable, bridge_offline and input_busy. A valid but rejected
 screen stops immediately. Only an unusable hierarchy gets a second read.
 No input or microphone packets are sent during preparation.
+
+### Display-off API acceptance run (0.5.9)
+
+A trusted gateway can call the coroutine below with a mutable 320000-byte
+Relay recording, explicit licence confirmation and the operator's diagnostics
+choice. The runner consumes and clears the buffer. Use a disposable station
+with HEADLESS_DMR, HEADLESS_SETUP, HEADLESS_MICROPHONE, HEADLESS_NOTIFICATIONS
+and HEADLESS_PTT set to 1. Keep the bearer token on the gateway.
+
+```python
+from lifecycle import exercise
+
+sample = await exercise(base, token, login=[email, password],
+                        licensed=licensed, private=exclude_identifiers,
+                        recording=clip, group=268401)
+```
+
+1. Check GET /v1/station, allocate a display-off Relay session and renew
+   the lease through boot and sign-in. Wait for the audio bridge.
+2. Use /screen, /onboarding and /mic-test for known setup steps. The test
+   recording goes only to setup. Stop on unresolved prompts.
+3. Require a visible connectable BrandMeister group in /state. Use /connect
+   once and check /state again. The operator must already have DMR configured.
+4. Read at least 50 Relay packets from /audio. Silence is valid. A nonzero
+   sample does not establish intelligible speech. Check the /ptt readiness
+   nonce for this group, then send `{"cancel":true}` and require cancellation.
+   The runner never sends down or live microphone frames.
+5. After confirmed connection, try /hangup with the expected talkgroup even
+   on RX or PTT failure. Verify the directory with provider still on. Close
+   audio, release the session and check station availability on success.
+   An uncertain change must be investigated before repeating a run.
+
+The WSL launcher runs capture_wsl.py as the operator with a private pipe
+into lifecycle.py in the backend. It requires WSLg and parec from
+pulseaudio-utils. The first line is a JSON object with login, licensed
+and private. Exactly 40 s of 8 kHz mono signed Relay bytes follow, then
+EOF. No file, gain adjustment, Discovery UI or physical device is needed.
+Do not redirect the capture to disk or log its output.

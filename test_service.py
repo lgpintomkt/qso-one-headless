@@ -13,6 +13,80 @@ AUTH = {"Authorization": "Bearer " + TOKEN}
 
 
 class StationTest(unittest.IsolatedAsyncioTestCase):
+    async def lifecycle_case(self, *, blocked=False, absent=False):
+        import lifecycle
+        import radio
+        from test_mic_test import page
+        from unittest.mock import call
+        worker = await self.attach_worker()
+
+        async def peer():
+            key = (await worker.receive_json())["start"]
+            await worker.send_json({"session": key, "ready": True})
+            while not self.closed.is_set():
+                await worker.send_bytes(key.encode() + bytes(320))
+                await asyncio.sleep(.02)
+
+        self.enterContext(patch.dict("os.environ", HEADLESS_PTT="1", HEADLESS_MICROPHONE="1"))
+        self.enterContext(patch("service.Path.is_socket", return_value=True))
+        login = self.enterContext(patch("android.sign_in", new_callable=AsyncMock))
+        self.enterContext(patch("android.verify_focus", new_callable=AsyncMock))
+        self.enterContext(patch("android.form_xml", return_value="<hierarchy><node/></hierarchy>"))
+        self.enterContext(patch("android.shell", new_callable=AsyncMock))
+        target = (None, "busy") if blocked else ((360, 974), None)
+        self.enterContext(patch("ptt.check_target", return_value=target))
+        command = self.enterContext(patch("transport.command_ok", return_value=True))
+        retry = page("Try again", "Continue without a microphone")
+        done = page("Finish")
+        pages = [retry, retry, done, done, dict(screen="dmr_directory", application="qso_one", actions=[])]
+        self.enterContext(patch("discovery.inspect_screen", side_effect=pages))
+        ready = dict(provider_status="on", call_type="group")
+        directory = radio.Screen("dmr_directory", targets={9 if absent else 268401: (606, 792)}, **ready)
+        active = radio.Screen("dmr_connected", "connected", 268401, **ready)
+        self.enterContext(patch("radio.observe", side_effect=[directory, active, directory]))
+        change = self.enterContext(patch("radio.change", side_effect=[
+            active, radio.Screen("dmr_directory", "disconnected", **ready)]))
+        stages = []
+        clip = bytearray([40])*320000
+        task = asyncio.create_task(peer())
+        try:
+            run = lifecycle.exercise(str(self.client.make_url("/")).rstrip("/"), TOKEN,
+                                     login=["email", "password"], licensed=True, private=True,
+                                     recording=clip, emit=lambda stage, **kw: stages.append(stage))
+            if absent or blocked:
+                with self.assertRaises(ExceptionGroup) as error:
+                    await run
+                self.assertIn("connectable" if absent else "preflight", lifecycle.cause(error.exception))
+            else:
+                sample = await run
+                self.assertGreaterEqual(sample["packets"], 50)
+                self.assertFalse(sample["nonzero"])
+                self.assertIn("PTT readiness verified", stages)
+                self.assertEqual(stages[-1], "Station released")
+            login.assert_awaited_once()
+            self.assertFalse(any(clip))
+            self.assertEqual(change.await_args_list, [] if absent else [
+                call(268401), call(None, expected_group=268401)])
+            command.assert_not_awaited()
+            await asyncio.wait_for(self.closed.wait(), 1)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def test_lifecycle(self):
+        await self.lifecycle_case()
+
+    async def test_lifecycle_blocked(self):
+        await self.lifecycle_case(blocked=True)
+
+    async def test_lifecycle_absent(self):
+        await self.lifecycle_case(absent=True)
+
+    def test_capture_codec(self):
+        from capture_wsl import relay
+        frame = bridge.SAMPLES.pack(*([-32768, 0, 1, -3, 42, -89, 870, 32767]*40))
+        self.assertEqual(relay(frame), bridge.encode(frame))
+
     async def asyncSetUp(self):
         path = "/mock/manager"
         self.boot = asyncio.Event()

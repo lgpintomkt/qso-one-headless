@@ -1,0 +1,166 @@
+"""API-only BrandMeister acceptance run. No Android access or transmit commands."""
+import asyncio
+from contextlib import AsyncExitStack
+import json
+import os
+import sys
+
+from aiohttp import ClientResponseError
+from check_station import overview, require, CheckFailure
+from client import station
+
+
+async def observe(session):
+    for attempt in range(3):
+        try:
+            return await session.state()
+        except ClientResponseError as error:
+            if error.status not in (503, 504) or attempt == 2:
+                raise
+            await asyncio.sleep(1)
+
+
+def connected(state, group):
+    return (state.get("screen") == "dmr_connected" and state.get("connection") == "connected"
+            and state.get("network") == "dmr" and state.get("server") == "brandmeister"
+            and state.get("call_type") == "group" and state.get("provider_status") == "on"
+            and state.get("talkgroup") == group)
+
+
+async def receive(ws, sample):
+    while True:
+        packet = await ws.receive_bytes(timeout=6)
+        require(len(packet) == 320, "Invalid Relay packet")
+        sample["packets"] += 1
+        sample["nonzero"] |= any(packet)
+
+
+async def check_call(session, group, emit):
+    sample = {"packets": 0, "nonzero": False}
+    reader = None
+    async with AsyncExitStack() as stack:
+        try:
+            require(connected(await observe(session), group), "Active group changed")
+            emit("Connection verified", group=group)
+            audio = await stack.enter_async_context(session.channel("audio"))
+            require(await audio.receive_str(timeout=55) == "ready", "RX channel unavailable")
+            reader = asyncio.create_task(receive(audio, sample))
+            async with asyncio.timeout(12):
+                while sample["packets"] < 50:
+                    if reader.done():
+                        reader.result()
+                    await asyncio.sleep(.1)
+            emit("RX verified", **sample)
+            async with session.ptt(group) as socket:
+                reply = await socket.receive_json(timeout=47)
+                if not reply.get("ready") or reply.get("talkgroup") != group:
+                    emit("PTT unavailable", reason=reply.get("reason", reply.get("result")))
+                    raise CheckFailure("PTT preflight did not pass")
+                # Never echo the nonce or send a press or microphone frame.
+                await socket.send_json({"cancel": True})
+                require((await socket.receive_json(timeout=4)).get("result") == "cancelled",
+                        "PTT cancellation unconfirmed")
+            emit("PTT readiness verified", transmitted=False)
+            if reader.done():
+                reader.result()
+        finally:
+            # Keep draining RX through hangup. Closing audio ends the lease.
+            try:
+                await end_call(session, group, emit)
+            finally:
+                if reader:
+                    reader.cancel()
+                    await asyncio.gather(reader, return_exceptions=True)
+    return sample
+
+
+async def end_call(session, group, emit):
+    emit("Requesting group hangup", group=group)
+    result = await session.hangup(group)
+    require(result.get("connection") == "disconnected", "Hangup unconfirmed")
+    state = await observe(session)
+    require(state.get("screen") == "dmr_directory" and state.get("talkgroup") is None
+            and state.get("provider_status") == "on", "Return to directory unconfirmed")
+    emit("Hangup verified", provider="on")
+
+
+def report(stage, **fields):
+    print(json.dumps({"stage": stage, **fields}), flush=True)
+
+
+async def exercise(base, token, *, login, licensed, private, recording, group=268401, emit=report):
+    """The caller supplies a mutable buffer and grants exclusive use of it."""
+    require(isinstance(recording, bytearray), "Expected a mutable recording")
+    try:
+        require(licensed is True and type(private) is bool, "Explicit account choices required")
+        require(type(group) is int and 1 <= group <= 16777215, "Invalid group")
+        require(len(recording) == 320000 and any(23 <= b <= 233 for b in recording),
+                "Expected 40 seconds of Relay microphone input")
+        caps = await overview(base, token)
+        require(not caps["busy"] and caps["bridge_online"] and caps["manager_socket"],
+                "Station unavailable")
+        require(all(caps.get(key) for key in ("experimental_dmr", "experimental_ptt", "microphone_test")),
+                "Missing station capabilities")
+        emit("Starting display-off session", version=caps["version"])
+        async with station(base, token, display="off", audio="relay", ptt=True,
+                           licensed=licensed, private=private, login=login) as session:
+            status = await session.ready()
+            require(status["display"] == "off", "Unexpected display")
+            async with asyncio.timeout(60):
+                while not status["audio_ready"]:
+                    await asyncio.sleep(.5)
+                    status = await session.status()
+                    require(status["state"] == "ready", "Bridge startup failed")
+            emit("Station ready, running onboarding")
+            try:
+                setup = await session.finish_setup(recording=recording)
+            finally:
+                recording[:] = bytes(len(recording))
+            emit("Setup observation", **setup)
+            require(setup["screen"] in ("dmr_directory", "unknown", "network_directory"),
+                    "Onboarding stopped before the directory")
+            for attempt in range(5):
+                state = await observe(session)
+                if state["screen"] == "dmr_directory" and state["provider_status"] == "on":
+                    break
+                require(state["screen"] in ("unknown", "dmr_directory", "dmr_busy"),
+                        "Unexpected radio state")
+                await asyncio.sleep(1)
+            require(state["screen"] == "dmr_directory" and state["provider_status"] == "on"
+                    and state["call_type"] == "group" and group in state["connectable_talkgroups"],
+                    "Expected a visible, connectable BrandMeister group")
+            emit("Connecting", group=group)
+            result = await session.connect_dmr(group)
+            require(connected(result, group), "Unexpected connection response")
+            sample = await check_call(session, group, emit)
+        require(not (await overview(base, token))["busy"], "Station still occupied")
+        emit("Station released", **sample)
+        return sample
+    finally:
+        recording[:] = bytes(len(recording))
+
+
+def cause(error):
+    while isinstance(error, BaseExceptionGroup):
+        error = error.exceptions[0]
+    if isinstance(error, CheckFailure):
+        return str(error)
+    if isinstance(error, ClientResponseError):
+        action = error.request_info.url.path.rsplit("/", 1)[-1]
+        suffix = " at " + action if action in {
+            "sessions", "connect", "state", "ptt", "screen", "mic-test", "onboarding", "hangup", "audio"
+        } else ""
+        return "HTTP " + str(error.status) + suffix
+    return type(error).__name__
+
+
+if __name__ == "__main__":
+    try:
+        require(not sys.stdin.isatty(), "Use the WSL launcher")
+        config = json.loads(sys.stdin.buffer.readline(2048))
+        clip = bytearray(sys.stdin.buffer.read(320001))
+        asyncio.run(exercise("http://127.0.0.1:8787", os.environ["HEADLESS_TOKEN"],
+                             recording=clip, emit=report, **config))
+    except Exception as exc:
+        report("Stopped", reason=cause(exc))
+        sys.exit(1)
