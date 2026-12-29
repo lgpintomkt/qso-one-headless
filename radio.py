@@ -22,6 +22,10 @@ class Screen:
     talkgroup: int | None = None
     targets: dict = field(default_factory=dict)
 
+    visible: tuple = ()
+    provider_status: str | None = None
+    call_type: str | None = None
+
     def public(self):
         return {
             "screen": self.name,
@@ -29,7 +33,9 @@ class Screen:
             "network": "dmr" if self.name.startswith("dmr_") else None,
             "server": "brandmeister" if self.name.startswith("dmr_") else None,
             "talkgroup": self.talkgroup,
-            "visible_talkgroups": sorted(k for k in self.targets if type(k) is int),
+            "visible_talkgroups": sorted(set(self.visible) | {k for k in self.targets if type(k) is int}),
+            "provider_status": self.provider_status,
+            "call_type": self.call_type,
         }
 
 
@@ -37,6 +43,68 @@ def group(label):
     match = re.fullmatch(r"(?:tg|talkgroup)\s*([1-9][0-9]{0,7})", label)
     if match and int(match[1]) <= 16777215:
         return int(match[1])
+
+
+def directory(tree):
+    """Recognize the English My TGs hierarchy without making any row tappable."""
+    nodes = []
+    fields = []
+    for n in tree.iter("node"):
+        if n.get("visible-to-user") == "false" or n.get("package") != android.PKG:
+            return None
+        if n.get("password") == "true":
+            return None
+        if n.get("class", "").endswith("EditText") or n.get("editable") == "true":
+            fields.append(n)
+            continue
+        nodes.append(n)
+    if len(fields) != 1 or not fields[0].get("class", "").endswith("EditText"):
+        return None
+
+    def desc(n):
+        return " ".join(n.get("content-desc", "").casefold().split())
+
+    def button(n):
+        return n.get("class") == "android.widget.Button"
+
+    buttons = [n for n in nodes if button(n)]
+    labels = [desc(n) for n in buttons]
+    if any(labels.count(k) != 1 for k in ("dmr, switch network dmr", "my tgs", "add talkgroup")):
+        return None
+    headers = [v for v in labels if v.startswith("dmr network ")]
+    if len(headers) != 1 or headers[0] not in {"dmr network brandmeister, on", "dmr network brandmeister, off"}:
+        return None
+    # The search box and controls share a parent. Never treat a popup form as search.
+    parents = {child: parent for parent in tree.iter() for child in parent}
+    if not all(parents[n] is parents[fields[0]] for n in buttons
+               if desc(n) in {"dmr, switch network dmr", headers[0], "my tgs", "add talkgroup"}):
+        return None
+    modes = [desc(n) for n in buttons if desc(n) in {"group", "auto", "private call"}
+             and n.get("selected") == "true"]
+    visible = []
+    for row in buttons:
+        if not re.fullmatch(r"connect to(?: .+)?", desc(row)):
+            continue
+        children = list(row.findall("node"))
+        if len(children) < 3 or not all(button(n) and n in buttons for n in children):
+            continue
+        # The first child holds optional name, number, and optional activity.
+        # The other children control scan and favourites. Never use their numbers.
+        if not any(desc(n).endswith("from scan") for n in children[1:]):
+            continue
+        lines = children[0].get("content-desc", "").strip().casefold().splitlines()
+        lines = [line.strip() for line in lines]
+        if lines and lines[-1] == "active recently":
+            lines.pop()
+        if len(lines) == 2 and desc(row) == "connect to " + lines[0] and not lines[0].isdigit():
+            lines.pop(0)
+        if len(lines) == 1 and re.fullmatch(r"[1-9][0-9]{0,7}", lines[0]):
+            number = int(lines[0])
+            if number <= 16777215:
+                visible.append(number)
+    return Screen("dmr_directory", visible=tuple(sorted(set(visible))),
+                  provider_status=headers[0].split(", ")[-1],
+                  call_type=modes[0] if len(modes) == 1 else None)
 
 
 def inspect(xml):
@@ -56,7 +124,7 @@ def inspect(xml):
             continue
         if (node.get("password") == "true" or node.get("editable") == "true"
                 or node.get("class", "").endswith("EditText")):
-            return Screen("login" if android.login_form(xml) else "form")
+            return directory(tree) or Screen("login" if android.login_form(xml) else "form")
         text = (node.get("text") or "").strip().casefold()
         desc = (node.get("content-desc") or "").strip().casefold()
         if text and desc and text != desc:

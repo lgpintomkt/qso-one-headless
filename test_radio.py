@@ -98,3 +98,47 @@ class PermissionTest(unittest.TestCase):
         fake = template.replace("com.google.android.permissioncontroller", android.PKG)
         self.assertEqual(android.permission_kind(fake.format("QSO One microphone")), "unknown")
         self.assertEqual(android.permission_kind("<malformed>"), "unknown")
+
+
+class MyTalkgroups(unittest.TestCase):
+    def xml(self):
+        def button(label, children="", selected="false"):
+            return (f'<node package="{android.PKG}" class="android.widget.Button" '
+                    f'content-desc="{label}" selected="{selected}">{children}</node>')
+
+        def row(name, value):
+            return button("Connect to " + name, button(value) + button("Remove from scan")
+                          + button("Favourite"))
+
+        return ("<hierarchy>" + node("DMR").replace('text=', 'content-desc=')
+                + button("DMR, switch network&#10;DMR") + button("DMR network BrandMeister, On")
+                + button("My TGs") + button("Add talkgroup")
+                + f'<node package="{android.PKG}" class="android.widget.EditText" text="123456"/>'
+                + button("Group", selected="true") + button("9") + button("765432")
+                + row("Local", "Local&#10;9&#10;active recently") + row("", "268401")
+                + row("", "268940&#10;active recently") + row("", "268401")
+                + row("", "16777216") + row("", "secret") + "</hierarchy>")
+
+    def test_my_tgs(self):
+        import discovery
+        state = radio.inspect(self.xml())
+        self.assertEqual(state.name, "dmr_directory")
+        self.assertEqual(state.connection, "unknown")
+        self.assertIsNone(state.talkgroup)
+        self.assertEqual(state.targets, {})
+        for report in (state.public(), discovery.snapshot(self.xml())):
+            self.assertEqual(report["visible_talkgroups"], [9, 268401, 268940])
+            self.assertEqual(report["provider_status"], "on")
+            self.assertEqual(report["call_type"], "group")
+            self.assertNotIn("123456", str(report))
+            self.assertNotIn("secret", str(report))
+
+    def test_my_tgs_guards(self):
+        for xml in (self.xml().replace("BrandMeister", "TGIF"),
+                    self.xml().replace("My TGs", "Other"),
+                    self.xml().replace('text="123456"', 'password="true"'),
+                    self.xml().replace("</hierarchy>", node("Edit").replace("View", "EditText")
+                                       + "</hierarchy>")):
+            self.assertFalse(radio.inspect(xml).visible)
+        self.assertEqual(radio.inspect(self.xml().replace(", On", ", Off")).provider_status, "off")
+        self.assertFalse(radio.inspect(self.xml().replace("from scan", "other")).visible)

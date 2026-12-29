@@ -309,3 +309,17 @@ On `brandmeister_master_picker`, provider describes the list being viewed.
 from visible buttons. Empty means no supported labels were found. No active
 master or connection success is inferred. The account and configured master
 labels stay masked. There is no master-switch action.
+
+### BrandMeister My TGs (0.4.5)
+
+The English My TGs directory has a search EditText. The adapter checks the
+single field against its sibling network, provider, filter and add controls.
+GET /state and /screen distinguish provider_status (on or off) from an
+active talkgroup. Group, auto and private call are reported as call_type
+when exactly one choice is selected. Null means unconfirmed.
+
+Visible talkgroups now include distinct numeric IDs from nested Connect to
+rows with a scan control. This includes partially visible rows. Their names,
+search text and scan controls are not exported by the radio adapter. These
+rows do not create tap targets. Until a connected view can be verified,
+connection remains unknown and talkgroup remains null on this directory.

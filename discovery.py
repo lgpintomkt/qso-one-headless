@@ -3,6 +3,7 @@ import re
 import xml.etree.ElementTree as ET
 
 import android
+import radio
 
 LABELS = set("""
 redes|networks|asl|allstarlink|allstar|echolink|echo|iax direct|m17|dmr|ysf|d-star|p25|nxdn|beacon|irlp|fcs|
@@ -128,6 +129,10 @@ def snapshot(xml, prompt=False):
     marked = {label(n) for n in rows if label(n) in PROVIDERS and marked_row(n)}
     call_types = set()
     talkgroups = set()
+    directory = radio.directory(tree) if screen == "dmr_directory" else None
+    if directory:
+        talkgroups.update(directory.visible)
+        marked.add("brandmeister")
     if screen == "dmr_directory":
         for node, raw in zip(controls, sources):
             if node["class"] != "Button" or node.get("password") == "true" or node.get("editable") == "true":
@@ -143,6 +148,7 @@ def snapshot(xml, prompt=False):
                 screen=screen, permission=android.permission_kind(xml) if prompt else None,
                 network="dmr" if screen.startswith("dmr_") or screen == "brandmeister_master_picker" else (
                     next(iter(selected)) if len(selected) == 1 else None),
+                provider_status=directory.provider_status if directory else None,
                 visible_providers=providers, visible_masters=masters,
                 provider="brandmeister" if screen == "brandmeister_master_picker" else (
                     next(iter(marked)) if len(marked) == 1 else None),
