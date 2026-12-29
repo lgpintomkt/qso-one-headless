@@ -71,6 +71,17 @@ class StationTest(unittest.IsolatedAsyncioTestCase):
             shell.assert_awaited_once()
             self.assertEqual(read.await_count, 2)
 
+    async def test_mic_missing_tree_diagnostics(self):
+        await self.prepare_ptt()
+        with patch.dict("os.environ", HEADLESS_MICROPHONE="1"), patch(
+                "discovery.inspect_screen", side_effect=service.discovery.MissingHierarchy("private")):
+            res = await self.client.post(self.path+"/mic-test", headers=AUTH, data=bytes([40])*320000)
+            self.assertEqual(res.status, 503)
+            status = await (await self.client.get(self.path, headers=AUTH)).json()
+            self.assertEqual(status["mic_test"], dict(phase="interrupted", failedPhase="checking",
+                             failure="missing_hierarchy", frames=0, missingReads=3))
+            self.command.assert_not_awaited()
+
     async def test_mic_conflict_diagnostics(self):
         import lifecycle
         from client import Session

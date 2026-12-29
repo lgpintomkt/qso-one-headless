@@ -175,6 +175,30 @@ class MicrophoneTest(unittest.IsolatedAsyncioTestCase):
         self.shell.assert_not_awaited()
         self.lease.voice.owner.send_bytes.assert_not_awaited()
 
+    async def test_missing_tree_during_playback(self):
+        done = page("Finish")
+        self.inspect.side_effect = [page(), discovery.MissingHierarchy(), done, done]
+        result = await mic_test.play(self.lease, bytes([50])*mic_test.SIZE)
+        self.assertEqual(result["result"], "finish_requested")
+        self.assertEqual(self.lease.mic_progress["missingReads"], 1)
+        self.shell.assert_awaited_once_with("input tap 20 30", 3)
+        self.assertEqual(self.lease.voice.owner.send_bytes.await_count, result["frames"])
+
+    async def test_stop_after_three_missing_reads(self):
+        self.inspect.side_effect = discovery.MissingHierarchy()
+        with self.assertRaises(discovery.MissingHierarchy):
+            await mic_test.play(self.lease, bytes([50])*mic_test.SIZE)
+        self.assertEqual(self.inspect.await_count, 3)
+        self.shell.assert_not_awaited()
+        self.lease.voice.owner.send_bytes.assert_not_awaited()
+
+    async def test_focus_failure_not_retried(self):
+        self.inspect.side_effect = mic_test.android.FocusLost("other_window")
+        with self.assertRaises(mic_test.android.FocusLost):
+            await mic_test.play(self.lease, bytes([50])*mic_test.SIZE)
+        self.inspect.assert_awaited_once()
+        self.shell.assert_not_awaited()
+
 
 class AndroidMicProbe(unittest.TestCase):
     def test_meter(self):

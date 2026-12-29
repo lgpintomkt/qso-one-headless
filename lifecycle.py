@@ -150,6 +150,14 @@ async def exercise(base, token, *, login, licensed, private, recording, group=26
             try:
                 setup = await session.finish_setup(
                     recording=recording, fast=True, on_mic=lambda result: emit("Calibration", **result))
+            except ClientResponseError as error:
+                if error.request_info.url.path.endswith("/mic-test"):
+                    try:
+                        progress = (await session.status()).get("mic_test", {})
+                    except Exception:
+                        progress = {"phase": "status_unavailable"}
+                    emit("Calibration interrupted", http=error.status, progress=progress)
+                raise
             finally:
                 recording[:] = bytes(len(recording))
             emit("Setup observation", **setup)

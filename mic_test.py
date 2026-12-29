@@ -62,9 +62,23 @@ async def tap(node):
     await android.shell(f"input tap {x} {y}", 3)
 
 
+async def read_wizard(progress):
+    # Retry only a read. Each inspection verifies foreground before and after.
+    for attempt in range(3):
+        try:
+            return await discovery.inspect_screen()
+        except discovery.MissingHierarchy:
+            progress["missingReads"] = progress.get("missingReads", 0) + 1
+            if attempt == 2:
+                raise
+            await asyncio.sleep(.2)
+
+
 async def finish(lease):
     # Recheck the wizard after audio drains and share the onboarding replay guard.
-    result = await discovery.advance("finish_mic_test", lease.attempted_steps)
+    lease.mic_progress["phase"] = "verifying_finish"
+    report = await read_wizard(lease.mic_progress)
+    result = await discovery.apply_step(report, "finish_mic_test", lease.attempted_steps)
     return "finish_requested" if result else "unknown"
 
 
@@ -72,7 +86,7 @@ async def initial_mode(progress):
     # The headless client arrives much earlier than a manual recording.
     # Only re-read an unsettled wizard. Never repeat an input or replay a POST.
     for attempt in range(4):
-        report = await discovery.inspect_screen()
+        report = await read_wizard(progress)
         state, button = mode(report)
         if state != "unknown":
             return state, button
@@ -174,7 +188,7 @@ async def play(lease, clip):
                 else:
                     break
             if check is None and button is None and trigger is None and sent >= 25:
-                check = asyncio.create_task(discovery.inspect_screen())
+                check = asyncio.create_task(read_wizard(progress))
             if monitoring and sent % 100 == 50 and (probe is None or probe.done()):
                 if probe:
                     probe.result()
@@ -205,7 +219,8 @@ async def play(lease, clip):
         await asyncio.sleep(.85)
         measure()
     if state in ("continue", "testing"):
-        state, button = mode(await discovery.inspect_screen())
+        progress["phase"] = "verifying_continue"
+        state, button = mode(await read_wizard(progress))
         if state == "continue":
             await tap(button)
             state = "continue_requested"

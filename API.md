@@ -789,3 +789,13 @@ manager to boot a bare Android guest independently of application setup.
    A claimed session remains active until released or expired. A separately
    configured Android manager may still preboot a bare guest. Enable
    application standby again after restarting the backend.
+
+### Calibration diagnostics (0.7.2)
+
+On a mic-test error, read the session's mic_test object before release.
+For a failed Android inspection, failure and failedPhase identify the
+category and phase. missingReads counts missing UI trees. The API retries
+only the affected read up to twice, with new foreground checks. Focus loss
+interrupts the test. Do not retry the POST automatically. Bridge frame
+counts describe audio delivery to the bridge. They cannot establish that
+Android heard the clip. Check meterMaxPct when meter samples are available.

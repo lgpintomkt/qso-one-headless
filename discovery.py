@@ -54,11 +54,15 @@ CLASSES = set("View Button TextView EditText ImageButton ImageView Switch CheckB
 CONTROLLERS = {"com.android.permissioncontroller", "com.google.android.permissioncontroller"}
 
 
+class MissingHierarchy(android.Problem):
+    """Android returned no usable UI tree."""
+
+
 def snapshot(xml, prompt=False):
     try:
         tree = ET.fromstring(xml)
     except ET.ParseError:
-        raise android.Problem("No hierarchy") from None
+        raise MissingHierarchy("No hierarchy") from None
     if tree.tag != "hierarchy":
         raise android.Problem("Unexpected hierarchy")
     packages = CONTROLLERS if prompt else {android.PKG}
@@ -116,7 +120,7 @@ def snapshot(xml, prompt=False):
 
     visit(tree, result)
     if not controls:
-        raise android.Problem("No visible nodes")
+        raise MissingHierarchy("No visible nodes")
     screen = "permission_prompt" if prompt else "unknown"
     actions = {}
     if not prompt:

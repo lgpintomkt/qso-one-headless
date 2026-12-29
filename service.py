@@ -17,7 +17,7 @@ import ptt
 import mic_test
 
 SOCKET = "/run/qso-one-headless/guest.sock"
-VERSION = "0.7.1"
+VERSION = "0.7.2"
 BOOT_SECONDS = int(os.getenv("HEADLESS_BOOT_SECONDS", "360"))
 if not 60 <= BOOT_SECONDS <= 900:
     raise ValueError("HEADLESS_BOOT_SECONDS must be between 60 and 900")
@@ -443,6 +443,21 @@ class Station:
                             }.get(error.text, "conflict")
                             error.headers["X-Mic-Conflict"] = reason
                             error.headers["X-Mic-Frames"] = str(lease.mic_progress.get("frames", 0))
+                            raise
+                        except (android.Problem, OSError, asyncio.IncompleteReadError) as error:
+                            reason = "screen_unavailable"
+                            if isinstance(error, discovery.MissingHierarchy):
+                                reason = "missing_hierarchy"
+                            elif isinstance(error, android.FocusLost):
+                                reason = str(error) if str(error) in {
+                                    "focus_changed", "other_window", "no_focus", "permission_prompt",
+                                    "system_ui"} else "focus_lost"
+                            elif isinstance(error, TimeoutError):
+                                reason = "timeout"
+                            elif isinstance(error, (OSError, asyncio.IncompleteReadError)):
+                                reason = "io_error"
+                            lease.mic_progress.update(failedPhase=lease.mic_progress["phase"],
+                                                      failure=reason, phase="interrupted")
                             raise
                         finally:
                             clip[:] = bytes(len(clip))
