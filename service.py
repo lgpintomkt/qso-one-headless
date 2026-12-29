@@ -16,7 +16,7 @@ import ptt
 import mic_test
 
 SOCKET = "/run/qso-one-headless/guest.sock"
-VERSION = "0.5.5"
+VERSION = "0.5.6"
 BOOT_SECONDS = int(os.getenv("HEADLESS_BOOT_SECONDS", "360"))
 if not 60 <= BOOT_SECONDS <= 900:
     raise ValueError("HEADLESS_BOOT_SECONDS must be between 60 and 900")
@@ -39,6 +39,7 @@ class Lease:
         self.channels = {}
         self.guard = asyncio.Lock()
         self.attempted_steps = set()
+        self.mic_progress = {}
         self.touch = transport.GuestTouch()
         self.display = options.get("display", "png")
         self.voice = None
@@ -55,6 +56,7 @@ class Lease:
                     notifications=self.notifications,
                     lease_seconds=self.station.ttl, startup_seconds=STARTUP_SECONDS, display=self.display,
                     audio=self.options.get("audio"), ptt=self.options.get("ptt", False),
+                    mic_test=dict(self.mic_progress),
                     audio_ready=bool(self.voice and self.voice.ready
                     and self.state == "ready"), levels=self.voice.levels if self.voice else {},
                     frames=self.voice.stats if self.voice else {})
@@ -252,11 +254,16 @@ class Station:
             async with lease.guard, asyncio.timeout(150 if test else 90 if change else 23):
                 try:
                     if test:
+                        lease.mic_progress = {"phase": "uploading"}
                         clip = await mic_test.recording(request)
                         try:
-                            return web.json_response(await mic_test.play(lease, clip))
+                            report = await mic_test.play(lease, clip)
+                            lease.mic_progress["phase"] = report["result"]
+                            return web.json_response({**report, "progress": lease.mic_progress})
                         finally:
                             clip[:] = bytes(len(clip))
+                            if lease.mic_progress["phase"] in ("uploading", "checking", "warming", "playing"):
+                                lease.mic_progress["phase"] = "interrupted"
                     if onboarding:
                         navigation = (data["action"] == "open_master_picker" or
                                       data["action"].startswith(("provider:", "network:")))

@@ -150,6 +150,12 @@ class Console:
             return web.Response(body=self.image, content_type="image/png",
                                 headers={**headers, "X-Frame": str(self.serial)})
         self.last = time.monotonic()
+        if request.path == "/mic-progress":
+            try:
+                status = await self.session.status()
+                return web.json_response(status.get("mic_test", {}), headers=headers)
+            except (ClientError, TimeoutError):
+                raise web.HTTPServiceUnavailable()
         if request.path == "/mic-test":
             if not mic_test.enabled() or not self.rx:
                 raise web.HTTPForbidden()
@@ -241,7 +247,7 @@ class Console:
 
     def application(self):
         app = web.Application(client_max_size=4096)
-        for path in ("/", "/frame", "/screen", "/state", "/rx", "/codec.js", "/ptt"):
+        for path in ("/", "/frame", "/screen", "/state", "/mic-progress", "/rx", "/codec.js", "/ptt"):
             app.router.add_get(path, self.handle, allow_head=False)
         for path in ("/input", "/mic-test", "/setup", "/end", "/hangup", "/onboarding", "/navigation"):
             app.router.add_post(path, self.handle)

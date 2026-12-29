@@ -147,7 +147,7 @@ class Voice:
         elif isinstance(data.get("levels"), dict):
             self.levels = {k: v for k, v in data["levels"].items()
                            if k in ("mic", "output", "micPeak", "outputPeak", "tx", "rx",
-                                    "videoBytes", "decoded") and type(v) is int and 0 <= v < 2**53}
+                                    "videoBytes", "decoded", "scheduled", "sourceEnergy") and type(v) is int and 0 <= v < 2**53}
         elif data.get("failed"):
             self.lost.set()
         elif data.get("ready"):

@@ -51,6 +51,7 @@ if (typeof AudioWorkletProcessor !== "undefined") {
         if (next < ctx.currentTime + 0.005) next = ctx.currentTime + 0.08;
         node.start(next);
         next += 0.04;
+        return true;
       },
       capture(stream) {
         this.mute();

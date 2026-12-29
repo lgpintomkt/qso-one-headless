@@ -62,6 +62,7 @@ async def tap(node):
 
 async def play(lease, clip):
     voice = lease.voice
+    progress = lease.mic_progress = {"phase": "checking", "frames": 0}
     if "mic_playback" in lease.attempted_steps:
         raise web.HTTPConflict(text="Test already attempted")
     state, button = mode(await discovery.inspect_screen())
@@ -70,13 +71,25 @@ async def play(lease, clip):
     if not voice.ready or voice.worker.current is not voice or not voice.worker.online():
         raise web.HTTPConflict(text="Audio bridge unavailable")
     lease.attempted_steps.add("mic_playback")
-    if button is not None:
-        await tap(button)
     if state == "continue":
+        await tap(button)
         return {"result": "continue_requested", "frames": 0}
     await android.verify_focus()
     clock = asyncio.get_running_loop()
-    check = None
+    check = trigger = None
+    can_start = state == "testing"
+    baseline = dict(getattr(voice, "levels", {}))
+
+    def measure():
+        levels = getattr(voice, "levels", {})
+        for key in ("mic", "scheduled", "tx", "sourceEnergy"):
+            if key in levels:
+                if key == "sourceEnergy" and key not in baseline:
+                    baseline[key] = levels[key]
+                progress[key] = max(0, levels[key] - baseline.get(key, 0))
+        progress["peak"] = max(progress.get("peak", 0), levels.get("micPeak", 0))
+
+    progress["phase"] = "warming" if button is not None else "playing"
     sent = 0
     due = clock.time()
     try:
@@ -86,26 +99,48 @@ async def play(lease, clip):
             if (lease.stop.is_set() or voice.lost.is_set() or voice.worker.current is not voice
                     or not voice.worker.online() or lease.deadline <= clock.time()):
                 raise web.HTTPConflict(text="Station unavailable")
+            # Feed the verified setup screen before starting its short listening
+            # window. Keep feeding packets during the ADB focus check and tap.
+            if button is not None and sent >= 15 and not trigger:
+                trigger = asyncio.create_task(tap(button))
+            if trigger and trigger.done():
+                trigger.result()
+                trigger = button = None
+                progress["phase"] = "playing"
             if check and check.done():
                 state, button = mode(check.result())
                 check = None
-                if state != "testing":
+                # A listening window opened before the upload may expire mid-clip.
+                # Start exactly once from a fresh retry page, never repeat a tap.
+                if state == "retry" and can_start:
+                    can_start = False
+                    progress["phase"] = "warming"
+                elif state != "testing":
                     break
-            if check is None and sent >= 25:
+            if check is None and button is None and trigger is None and sent >= 25:
                 check = asyncio.create_task(discovery.inspect_screen())
+            packet = bytes(clip[index:index + 320])
             async with asyncio.timeout(.5):
-                await voice.owner.send_bytes(bytes(clip[index:index + 320]))
+                await voice.owner.send_bytes(packet)
+            if any(23 <= sample <= 233 for sample in packet):
+                progress["signalFrames"] = progress.get("signalFrames", 0) + 1
             sent += 1
+            progress["frames"] = sent
+            measure()
             due = max(due + .04, clock.time())
             await asyncio.sleep(due - clock.time())
         else:
             state = "testing"
     finally:
+        if trigger:
+            trigger.cancel()
+            await asyncio.gather(trigger, return_exceptions=True)
         if check:
             check.cancel()
             await asyncio.gather(check, return_exceptions=True)
         # Allow scheduled playout to drain before unlocking input.
-        await asyncio.sleep(.35)
+        await asyncio.sleep(.85)
+        measure()
     if state in ("continue", "testing"):
         state, button = mode(await discovery.inspect_screen())
         if state == "continue":

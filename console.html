@@ -20,7 +20,7 @@ pre{height:39vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;backgr
 <fieldset id="micSetup" hidden><legend>Android microphone setup</legend>
 <p>On the microphone test screen, read aloud for 40 seconds. This records in memory and sends the clip to the local station for up to two passes.</p>
 <button id="record">Record 40 s and run test</button>
-<p id="micStatus" role="status"></p></fieldset>
+<p id="micStatus" role="status"></p><output id="signal"></output></fieldset>
 <fieldset id="transmit" hidden><legend>Live BrandMeister PTT</legend>
 <div><input id="tg" aria-label="Active talkgroup" placeholder="Active talkgroup" inputmode="numeric" maxlength="8">
 <button id="prepare">Prepare mic</button>
@@ -111,13 +111,35 @@ function stopTest(t,message){
  $('record').textContent='Record 40 s and run test';
  $('micStatus').textContent=message;
 }
+function showProgress(p){
+ if(!p?.phase)return;
+ const energy=p.sourceEnergy===undefined?'unavailable':p.sourceEnergy>0?'detected':'none yet';
+ $('signal').textContent=[
+  'Stage '+p.phase,'Sent '+(p.frames||0),'Above threshold '+(p.signalFrames||0),
+  'Bridge '+(p.mic??'…'),'Scheduled '+(p.scheduled??'…'),'Peak '+(p.peak??0)+'/127',
+  'WebRTC source energy '+energy,'Outbound RTP '+(p.tx??'…')
+ ].join(' · ');
+}
+async function progress(t){
+ if(testCapture!==t)return;
+ try{
+  const p=await (await api('mic-progress')).json();
+  if(testCapture!==t)return;
+  showProgress(p);
+  if(p.phase==='playing')$('micStatus').textContent='Sending audio. Waiting for Android Continue…';
+  if(p.phase==='checking')$('micStatus').textContent='Upload received. Checking the Android screen…';
+  if(p.phase==='warming')$('micStatus').textContent='Starting audio before the microphone test…';
+ }catch{}
+ if(testCapture===t)t.timer=setTimeout(()=>progress(t),1000);
+}
 async function submitTest(t){
  t.uploading=true;
  clearTimeout(t.timer);
  t.pipe.close();t.pipe=null;
  t.stream.getTracks().forEach(track=>{track.onended=null;track.stop()});
  $('record').disabled=true;
- $('micStatus').textContent='Running both meter stages. Waiting for Continue…';
+ $('micStatus').textContent='Uploading recording to Headless…';
+ t.timer=setTimeout(()=>progress(t),1000);
  try{
   const req=fetch('/mic-test',{method:'POST',headers:{'X-Discovery':sessionStorage.keyValue||'',
    'Content-Type':'application/octet-stream'},body:t.clip});
@@ -125,6 +147,7 @@ async function submitTest(t){
   const r=await req;
   if(!r.ok)throw Error('Test unconfirmed. Inspect Android.');
   const result=await r.json();
+  showProgress(result.progress);
   stopTest(t,result.setup?'Setup reached '+result.setup.screen+'.':
     'Test incomplete ('+result.result+'). Inspect Android. No skip requested.');
  }catch(e){stopTest(t,e.message)}
@@ -138,6 +161,7 @@ $('record').onclick=async()=>{
  busy=true;
  const t=testCapture={clip:new Uint8Array(320000),offset:0,peak:0};
  $('record').textContent='Cancel recording';
+ $('signal').textContent='';
  $('micStatus').textContent='Checking Android microphone setup…';
  try{
   t.ctx=new AudioContext();
@@ -162,7 +186,11 @@ $('record').onclick=async()=>{
     }
     t.clip.set(new Uint8Array(data),t.offset);
     t.offset+=320;
-    if(t.offset%8000===0)$('micStatus').textContent='Recording '+(t.offset/8000)+' / 40 s. Keep speaking.';
+    if(t.offset%8000===0){
+     $('micStatus').textContent='Recording '+(t.offset/8000)+' / 40 s. Keep speaking.';
+     $('signal').textContent='Last second peak '+t.peak+'/127'+(t.peak<23?' · quiet':'');
+     t.peak=0;
+    }
     if(t.offset===t.clip.length)void submitTest(t);
    }
   });

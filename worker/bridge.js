@@ -17,7 +17,8 @@
       mic: s.levels.operator.count, micPeak: s.levels.operator.peak,
       output: s.levels.android.count, outputPeak: s.levels.android.peak,
     };
-    if (automatic) send(s, {levels: {...levels, tx: s.tx || 0, rx: s.rx || 0,
+    if (automatic) send(s, {levels: {...levels, scheduled: s.scheduled || 0,
+      sourceEnergy: s.sourceEnergy, tx: s.tx || 0, rx: s.rx || 0,
       decoded: s.decoded || 0, videoBytes: s.videoBytes || 0}});
     for (const [side, m] of Object.entries(s.levels)) {
       node(side + "-level").value = m.peak;
@@ -39,6 +40,8 @@
           videoBytes += r.bytesReceived || 0;
         }
         if ((r.kind || r.mediaType) !== "audio") return;
+        if (r.type === "media-source" && Number.isFinite(r.totalAudioEnergy))
+          s.sourceEnergy = Math.round(r.totalAudioEnergy * 1e9);
         if (r.type === "outbound-rtp") sent += r.packetsSent || 0;
         if (r.type === "inbound-rtp") received += r.packetsReceived || 0;
       });
@@ -221,7 +224,7 @@
         if (typeof data !== "string") {
           if (current) {
             observe(current, "operator", data);
-            current.pipe.play(data);
+            if (current.pipe.play(data)) current.scheduled = (current.scheduled || 0) + 1;
           }
           return;
         }

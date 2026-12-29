@@ -516,3 +516,22 @@ opt-in. Capture starts after local input is detected. Speak throughout.
 The browser stops its local mic before uploading. The client and service
 keep the recording in memory and clear their working buffers. They write
 no recording file. This does not control Android app, browser or OS storage.
+
+### Microphone diagnostics (0.5.6)
+
+During POST /mic-test, poll the session Location for mic_test. The response
+also includes a final progress object. Frames count packets sent to the
+bridge, signalFrames counts packets with at least one absolute Relay
+sample of 23 or more, mic counts bridge arrivals, scheduled counts frames
+queued by Web Audio and peak is the maximum reported compressed magnitude.
+When available, sourceEnergy is the change in outbound WebRTC audio source
+energy scaled by 1e9. The tx delta counts outbound audio RTP packets,
+including possible silence. These counters do not confirm Android capture.
+Missing measurements are unknown. No gain, normalization or sample changes
+are applied to the clip.
+
+If the setup screen offers Start or Try again, the station feeds audio
+for 600 ms before tapping and continues during input. If an already running
+test expires while the clip plays, a newly observed Try again can be tapped
+once provided no start action was already attempted. A further retry screen
+ends playback. A new upload requires a new lease.

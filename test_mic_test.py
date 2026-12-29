@@ -63,3 +63,37 @@ class MicrophoneTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["result"], "advanced")
         self.assertLess(result["frames"], 40)
         self.shell.assert_not_awaited()
+
+    async def test_unmodified_audio_and_bridge_counters(self):
+        retry = page("Try again", "Continue without a microphone")
+        self.inspect.side_effect = [page(), retry, page(), retry]
+        voice = self.lease.voice
+        voice.levels = dict(mic=7, scheduled=4, tx=200, sourceEnergy=10)
+        submitted = []
+        tapped = []
+
+        async def send(packet):
+            submitted.append(packet)
+            voice.levels["mic"] += 1
+            voice.levels["scheduled"] += 1
+            voice.levels["tx"] += 2
+            voice.levels["sourceEnergy"] += 3
+            voice.levels["micPeak"] = 25
+
+        async def tap(*args):
+            tapped.append(len(submitted))
+
+        voice.owner.send_bytes.side_effect = send
+        self.shell.side_effect = tap
+        clip = bytes([0, 1, 255, 25, 231])*64000
+        result = await mic_test.play(self.lease, clip)
+        self.assertEqual(result["result"], "retry")
+        self.assertEqual(len(tapped), 1)
+        self.assertGreater(tapped[0], 0)
+        self.assertEqual(b"".join(submitted), clip[:len(submitted)*320])
+        p = self.lease.mic_progress
+        self.assertEqual(p["mic"], len(submitted))
+        self.assertEqual(p["scheduled"], len(submitted))
+        self.assertEqual(p["tx"], 2*len(submitted))
+        self.assertEqual(p["sourceEnergy"], 3*len(submitted))
+        self.assertEqual(p["peak"], 25)
