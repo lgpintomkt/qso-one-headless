@@ -27,7 +27,27 @@ PROVIDERS = {"brandmeister", "tgif", "hamthings", "system x", "amcomm", "vkdmr",
              "dmr+", "adn systems", "bc-trbo nextgen", "dvsph network", "freedmr"}
 CALL_TYPES = {"auto", "group", "private call", "grupo", "chamada privada"}
 LABELS.update(PROVIDERS | CALL_TYPES | {"call type", "tipo de chamada", "my tgs", "scan"})
-MENUS = {"network_picker", "dmr_provider_picker"}
+MENUS = {"network_picker", "dmr_provider_picker", "dmr_connection"}
+LABELS.update({"connection", "edit dmr login", "recently connected", "brandmeister master",
+               "custom server"})
+MASTER_ROW = re.compile(r"(?:[^0-9]{1,80}[ ,])?([1-9][0-9]{3}) *(?:[·•,]|-) *([a-z]{2})")
+
+
+def master_entries(controls, sources):
+    """Expose only the numeric ID and two-letter country from direct list rows."""
+    lists = [n["id"] for n in controls if n["class"] == "ScrollView"]
+    if len(lists) != 1:
+        return []
+    entries = []
+    for node, source in zip(controls, sources):
+        if node["class"] != "Button" or node["parent"] != lists[0]:
+            continue
+        value = " ".join((source.get("content-desc") or source.get("text", "")).lower().split())
+        match = MASTER_ROW.fullmatch(value)
+        if match:
+            entries.append({"id": int(match[1]), "country": match[2].upper()})
+    return entries
+
 CLASSES = set("View Button TextView EditText ImageButton ImageView Switch CheckBox RadioButton "
               "Spinner ScrollView FrameLayout ListView RecyclerView ViewGroup LinearLayout SeekBar".split())
 CONTROLLERS = {"com.android.permissioncontroller", "com.google.android.permissioncontroller"}
@@ -77,8 +97,10 @@ def snapshot(xml, prompt=False):
                             value = name
                             break
                 if not private and kind == "Button":
+                    if value.startswith("master: ") and len(value) > 8:
+                        value = "master"
                     plain = re.sub(r"(?:,? +experimental| +[(]experimental[)])$", "", value)
-                    if plain in PROVIDERS or plain in NETWORKS:
+                    if plain in PROVIDERS or plain in NETWORKS or plain == "custom server":
                         value = plain
                 if value:
                     attrs[key] = value if not private and value in LABELS else "[redacted]"
@@ -101,7 +123,8 @@ def snapshot(xml, prompt=False):
     if screen == "unknown" and len(networks) >= 3:
         screen = "network_picker"
     rows = menu_rows(controls, screen)
-    providers = sorted({label(n) for n in rows if label(n) in PROVIDERS})
+    providers = sorted({label(n) for n in rows if label(n) in PROVIDERS or label(n) == "custom server"})
+    masters = master_entries(controls, sources) if screen == "brandmeister_master_picker" else []
     marked = {label(n) for n in rows if label(n) in PROVIDERS and marked_row(n)}
     call_types = set()
     talkgroups = set()
@@ -118,9 +141,11 @@ def snapshot(xml, prompt=False):
                 talkgroups.add(int(match[1]))
     return dict(application="permission_controller" if prompt else "qso_one",
                 screen=screen, permission=android.permission_kind(xml) if prompt else None,
-                network="dmr" if screen in {"dmr_directory", "dmr_provider_picker"} else (
+                network="dmr" if screen.startswith("dmr_") or screen == "brandmeister_master_picker" else (
                     next(iter(selected)) if len(selected) == 1 else None),
-                visible_providers=providers, provider=next(iter(marked)) if len(marked) == 1 else None,
+                visible_providers=providers, visible_masters=masters,
+                provider="brandmeister" if screen == "brandmeister_master_picker" else (
+                    next(iter(marked)) if len(marked) == 1 else None),
                 call_type=next(iter(call_types)) if len(call_types) == 1 else None,
                 visible_talkgroups=sorted(talkgroups),
                 visible_networks=sorted(networks), controls=controls, actions=sorted(actions),
@@ -165,6 +190,10 @@ def marked_row(n):
 def menu_rows(controls, screen):
     if screen not in MENUS:
         return []
+    if screen == "dmr_connection":
+        parent = connection_list(controls)
+        return [n for n in controls if parent is not None and n["parent"] == parent
+                and n["class"] == "Button" and label(n) in PROVIDERS | {"custom server"}]
     provider = screen == "dmr_provider_picker"
     headings = {"network", "rede"} if provider else {"networks", "redes"}
     headers = [n for n in controls if n["class"] == "View" and label(n) in headings]
@@ -177,6 +206,20 @@ def menu_rows(controls, screen):
     names = PROVIDERS if provider else NETWORKS
     return [n for n in controls if n["class"] == "Button" and n["parent"] == parent
             and label(n) in names]
+
+
+def connection_list(controls):
+    # The Network heading scrolls offscreen before Connection becomes visible.
+    matches = []
+    for n in controls:
+        if n["class"] != "ScrollView":
+            continue
+        children = [c for c in controls if c["parent"] == n["id"]]
+        titles = {label(c) for c in children if c["class"] == "View"}
+        buttons = {label(c) for c in children if c["class"] == "Button"}
+        if "connection" in titles and "edit dmr login" in buttons and "disconnect" in buttons:
+            matches.append(n["id"])
+    return matches[0] if len(matches) == 1 else None
 
 
 def classify(controls):
@@ -205,6 +248,13 @@ def classify(controls):
         if len(fields) == 1 and "dmr" in titles and labels.intersection({"add talkgroup", "adicionar talkgroup"}):
             return "dmr_directory", {}
         return ("network_directory" if labels.intersection({"connect", "conectar"}) and titles.intersection(NETWORKS) else "unknown"), {}
+    if "brandmeister master" in titles and any(n["class"] == "ScrollView" for n in controls):
+        return "brandmeister_master_picker", {}
+    parent = connection_list(controls)
+    if parent is not None:
+        if any(n["parent"] == parent and label(n) == "master" for n in buttons):
+            add("open_master_picker", "master")
+        return "dmr_connection", actions
     for screen, prefix in (("network_picker", "network:"), ("dmr_provider_picker", "provider:")):
         rows = menu_rows(controls, screen)
         if len({label(n) for n in rows}) < 2:

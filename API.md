@@ -294,3 +294,18 @@ The two scroll buttons send the same gestures. For a smaller scrollable
 region, drag inside it. Short drags are ignored to avoid accidental taps.
 After scrolling, wait for the display to settle and inspect again.
 Run `node test_scroll.js` to exercise browser input handlers with a simulated DOM.
+
+### BrandMeister master discovery (0.4.4)
+
+Scroll the DMR provider sheet to Connection. The English connected view
+is recognized as `dmr_connection` even after the Network heading scrolls
+out of view. If offered, POST `{"action":"open_master_picker"}` to the
+session's `/navigation` route to open the server list. Inspect again.
+No master is selected by this operation. Changing servers can reconnect
+the station. Talkgroup entry does not require this step.
+
+On `brandmeister_master_picker`, provider describes the list being viewed.
+`visible_masters` contains only recognized four-digit IDs with country codes
+from visible buttons. Empty means no supported labels were found. No active
+master or connection success is inferred. The account and configured master
+labels stay masked. There is no master-switch action.

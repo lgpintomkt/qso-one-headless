@@ -180,3 +180,29 @@ class Inspection(unittest.IsolatedAsyncioTestCase):
         data = discovery.snapshot(xml.replace('</hierarchy>', field * 2 + '</hierarchy>'))
         self.assertEqual(data["screen"], "dmr_add_talkgroup")
         self.assertFalse(data["actions"])
+
+    def test_scrolled_connection(self):
+        xml = self.menu("Connection", ["Custom server Experimental", "FreeDMR", "Disconnect",
+                                        "Connected as SECRET", "Master: United States (Chicago)",
+                                        "Recently connected", "Edit DMR login"])
+        result = discovery.snapshot(xml)
+        self.assertEqual(result["screen"], "dmr_connection")
+        self.assertEqual(result["actions"], ["open_master_picker"])
+        self.assertIsNone(result["provider"])
+        self.assertEqual(result["visible_providers"], ["custom server", "freedmr"])
+        self.assertNotIn("secret", str(result).lower())
+        self.assertNotIn("chicago", str(result).lower())
+        self.assertFalse(discovery.snapshot(xml.replace("Edit DMR login", "Other"))["actions"])
+
+    def test_master_list(self):
+        xml = self.menu("BrandMeister master", ["Greece&#10;2022 · GR", "France (Roubaix), 2081 · FR",
+                                               "France (Strasbourg) 2082 · FR", "Secret 4321", "123456"])
+        result = discovery.snapshot(xml)
+        self.assertEqual(result["screen"], "brandmeister_master_picker")
+        self.assertEqual(result["provider"], "brandmeister")
+        self.assertEqual(result["visible_masters"], [{"id": 2022, "country": "GR"},
+                                                      {"id": 2081, "country": "FR"},
+                                                      {"id": 2082, "country": "FR"}])
+        self.assertFalse(result["actions"])
+        self.assertNotIn("secret", str(result).lower())
+        self.assertFalse(discovery.snapshot(xml.replace("BrandMeister master", "Other"))["visible_masters"])

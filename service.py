@@ -14,7 +14,7 @@ import transport
 import radio
 
 SOCKET = "/run/qso-one-headless/guest.sock"
-VERSION = "0.4.3"
+VERSION = "0.4.4"
 BOOT_SECONDS = int(os.getenv("HEADLESS_BOOT_SECONDS", "360"))
 if not 60 <= BOOT_SECONDS <= 900:
     raise ValueError("HEADLESS_BOOT_SECONDS must be between 60 and 900")
@@ -233,7 +233,8 @@ class Station:
             async with lease.guard, asyncio.timeout(45 if change else 15):
                 try:
                     if onboarding:
-                        navigation = data["action"].startswith(("provider:", "network:"))
+                        navigation = (data["action"] == "open_master_picker" or
+                                      data["action"].startswith(("provider:", "network:")))
                         if navigation != request.path.endswith("/navigation"):
                             raise web.HTTPBadRequest()
                         result = await discovery.advance(data["action"], lease.attempted_steps)
