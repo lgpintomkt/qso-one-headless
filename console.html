@@ -92,7 +92,7 @@ $('inspect').onclick=async()=>{
    button.onclick=async()=>{
     if(busy||ended)return;
     $('steps').replaceChildren();busy=true;say('Checking current controls…');
-    try{say(await (await api('onboarding',{action})).text())}
+    try{say(await (await api(/^(network|provider):/.test(action)?'navigation':'onboarding',{action})).text())}
     catch(e){say(e.message)}finally{busy=false}
    };
    $('steps').append(button);

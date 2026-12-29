@@ -123,3 +123,60 @@ class Inspection(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(discovery.snapshot(xml)["screen"], "login")
         self.assertEqual(android.login_form(xml)[2].get("bounds"), "[56,1115][664,1199]")
         self.assertIsNone(android.login_form(xml.replace('selected="false"', 'selected="true"')))
+
+    def menu(self, title, labels):
+        rows = ''.join(NODE.format(f'class="android.widget.Button" enabled="true" '
+                                   f'clickable="true" bounds="[0,274][720,372]" '
+                                   f'selected="false" checked="false" content-desc="{name}"')
+                       for name in labels)
+        heading = NODE.format(f'class="android.view.View" content-desc="{title}"')
+        if title == "Networks":
+            rows = heading.replace('/>', '>' + rows + '</node>')
+        else:
+            rows = heading + rows
+        return APP.format(NODE.format('class="android.widget.ScrollView"').replace('/>', '>' + rows + '</node>'))
+
+    def test_provider_flags(self):
+        xml = self.menu("Network", ["BrandMeister", "TGIF", "HamThings, Experimental",
+                                    "System X&#10;Experimental", "private data"])
+        data = discovery.snapshot(xml)
+        self.assertEqual(data["screen"], "dmr_provider_picker")
+        self.assertEqual(data["visible_providers"], ["brandmeister", "hamthings", "system x", "tgif"])
+        self.assertIsNone(data["provider"])
+        self.assertNotIn("private data", str(data))
+        self.assertIn("provider:brandmeister", data["actions"])
+        selected = discovery.snapshot(xml.replace('checked="false"', 'checked="true"', 1))
+        self.assertEqual(selected["provider"], "brandmeister")
+        self.assertNotIn("provider:brandmeister", selected["actions"])
+        self.assertFalse(discovery.snapshot(xml.replace('Network"', 'Other"'))["actions"])
+
+    def test_network_flags(self):
+        xml = self.menu("Networks", ["DMR", "EchoLink", "P25 Experimental", "D-STAR (Experimental)"])
+        result = discovery.snapshot(xml.replace('selected="false"', 'selected="true"', 1))
+        self.assertEqual(result["network"], "dmr")
+        self.assertEqual(result["actions"], ["network:d-star", "network:echolink", "network:p25"])
+
+    async def test_provider_no_replay(self):
+        xml = self.menu("Network", ["BrandMeister", "TGIF", "TGIF"])
+        attempted = set()
+        with patch("android.verify_focus"), patch("android.form_xml", return_value=xml), \
+                patch("android.shell") as shell:
+            self.assertIsNone(await discovery.advance("provider:tgif", attempted))
+            self.assertTrue(await discovery.advance("provider:brandmeister", attempted))
+            self.assertIsNone(await discovery.advance("provider:brandmeister", attempted))
+            shell.assert_awaited_once_with("input tap 360 323", 3)
+
+    def test_directory_and_entry(self):
+        field = NODE.format('class="android.widget.EditText" text="123456"')
+        xml = self.page("DMR", "Add talkgroup", "Group", "TG 268940", "654321")
+        xml = xml.replace('content-desc="Group"', 'selected="true" content-desc="Group"')
+        data = discovery.snapshot(xml.replace('</hierarchy>', field + '</hierarchy>'))
+        self.assertEqual(data["screen"], "dmr_directory")
+        self.assertEqual(data["visible_talkgroups"], [268940])
+        self.assertEqual(data["call_type"], "group")
+        for value in ("123456", "654321"):
+            self.assertNotIn(value, str(data))
+        xml = self.page("Add talkgroup", "Add", "Cancel")
+        data = discovery.snapshot(xml.replace('</hierarchy>', field * 2 + '</hierarchy>'))
+        self.assertEqual(data["screen"], "dmr_add_talkgroup")
+        self.assertFalse(data["actions"])

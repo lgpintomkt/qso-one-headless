@@ -23,6 +23,11 @@ LABELS.update({"allow", "permitir", "don't allow", "don’t allow", "não permit
 NETWORKS = {"asl": "allstarlink", "echo": "echolink", **{s: s for s in (
     "allstarlink", "echolink", "iax direct", "m17", "dmr", "ysf", "d-star",
     "p25", "nxdn", "beacon", "irlp")}}
+PROVIDERS = {"brandmeister", "tgif", "hamthings", "system x", "amcomm", "vkdmr",
+             "dmr+", "adn systems", "bc-trbo nextgen", "dvsph network", "freedmr"}
+CALL_TYPES = {"auto", "group", "private call", "grupo", "chamada privada"}
+LABELS.update(PROVIDERS | CALL_TYPES | {"call type", "tipo de chamada", "my tgs", "scan"})
+MENUS = {"network_picker", "dmr_provider_picker"}
 CLASSES = set("View Button TextView EditText ImageButton ImageView Switch CheckBox RadioButton "
               "Spinner ScrollView FrameLayout ListView RecyclerView ViewGroup LinearLayout SeekBar".split())
 CONTROLLERS = {"com.android.permissioncontroller", "com.google.android.permissioncontroller"}
@@ -38,6 +43,7 @@ def snapshot(xml, prompt=False):
     packages = CONTROLLERS if prompt else {android.PKG}
     result = ET.Element("hierarchy")
     controls = []
+    sources = []
     networks = set()
     selected = set()
 
@@ -70,6 +76,10 @@ def snapshot(xml, prompt=False):
                         if value.startswith((name + " ", name + ", ", name + ": ")):
                             value = name
                             break
+                if not private and kind == "Button":
+                    plain = re.sub(r"(?:,? +experimental| +[(]experimental[)])$", "", value)
+                    if plain in PROVIDERS or plain in NETWORKS:
+                        value = plain
                 if value:
                     attrs[key] = value if not private and value in LABELS else "[redacted]"
                     if not prompt and attrs[key] in NETWORKS:
@@ -77,6 +87,7 @@ def snapshot(xml, prompt=False):
                         networks.add(name)
                         if "true" in (attrs.get("selected"), attrs.get("checked")):
                             selected.add(name)
+            sources.append(node)
             controls.append(dict(attrs, parent=parent.get("id")))
             visit(node, ET.SubElement(parent, "node", attrs))
 
@@ -89,9 +100,29 @@ def snapshot(xml, prompt=False):
         screen, actions = classify(controls)
     if screen == "unknown" and len(networks) >= 3:
         screen = "network_picker"
+    rows = menu_rows(controls, screen)
+    providers = sorted({label(n) for n in rows if label(n) in PROVIDERS})
+    marked = {label(n) for n in rows if label(n) in PROVIDERS and marked_row(n)}
+    call_types = set()
+    talkgroups = set()
+    if screen == "dmr_directory":
+        for node, raw in zip(controls, sources):
+            if node["class"] != "Button" or node.get("password") == "true" or node.get("editable") == "true":
+                continue
+            if label(node) in CALL_TYPES and marked_row(node):
+                call_types.add(label(node))
+            # Never export bare numeric strings, names or arbitrary row descriptions.
+            match = re.fullmatch(r"(?:tg|talkgroup) *([1-9][0-9]{0,7})",
+                                 normalize(raw.get("content-desc", "")))
+            if match and int(match[1]) <= 16777215:
+                talkgroups.add(int(match[1]))
     return dict(application="permission_controller" if prompt else "qso_one",
                 screen=screen, permission=android.permission_kind(xml) if prompt else None,
-                network=next(iter(selected)) if len(selected) == 1 else None,
+                network="dmr" if screen in {"dmr_directory", "dmr_provider_picker"} else (
+                    next(iter(selected)) if len(selected) == 1 else None),
+                visible_providers=providers, provider=next(iter(marked)) if len(marked) == 1 else None,
+                call_type=next(iter(call_types)) if len(call_types) == 1 else None,
+                visible_talkgroups=sorted(talkgroups),
                 visible_networks=sorted(networks), controls=controls, actions=sorted(actions),
                 xml=ET.tostring(result, encoding="unicode"))
 
@@ -123,10 +154,33 @@ LABELS.update({PICKER, "update available", "later", "open download page", "get s
                "hardware ptt button users", "keep screen on", "skip", "pular", "ignorar"})
 
 
+def label(n):
+    return n.get("content-desc") or n.get("text")
+
+
+def marked_row(n):
+    return "true" in (n.get("selected"), n.get("checked"))
+
+
+def menu_rows(controls, screen):
+    if screen not in MENUS:
+        return []
+    provider = screen == "dmr_provider_picker"
+    headings = {"network", "rede"} if provider else {"networks", "redes"}
+    headers = [n for n in controls if n["class"] == "View" and label(n) in headings]
+    if len(headers) != 1:
+        return []
+    header = headers[0]
+    parent = header["parent"] if provider else header["id"]
+    if not any(n["id"] == header["parent"] and n["class"] == "ScrollView" for n in controls):
+        return []
+    names = PROVIDERS if provider else NETWORKS
+    return [n for n in controls if n["class"] == "Button" and n["parent"] == parent
+            and label(n) in names]
+
+
 def classify(controls):
     """Return a screen name and unique, contextual controls for optional steps."""
-    def label(n):
-        return n.get("content-desc") or n.get("text")
 
     titles = {label(n) for n in controls if n["class"] in ("TextView", "View")}
     buttons = [n for n in controls if n["class"] == "Button"]
@@ -143,8 +197,29 @@ def classify(controls):
         return "screen_tour", actions
     if any(n.get("password") == "true" for n in controls):
         return ("login" if "sign in" in labels and "sign up" in labels else "unknown"), {}
-    if any(n["class"] == "EditText" or n.get("editable") == "true" for n in controls):
+    fields = [n for n in controls if n["class"] == "EditText" or n.get("editable") == "true"]
+    if fields:
+        if (len(fields) == 2 and titles.intersection({"add talkgroup", "adicionar talkgroup"})
+                and labels in ({"cancel", "add"}, {"cancelar", "adicionar"})):
+            return "dmr_add_talkgroup", {}
+        if len(fields) == 1 and "dmr" in titles and labels.intersection({"add talkgroup", "adicionar talkgroup"}):
+            return "dmr_directory", {}
         return ("network_directory" if labels.intersection({"connect", "conectar"}) and titles.intersection(NETWORKS) else "unknown"), {}
+    for screen, prefix in (("network_picker", "network:"), ("dmr_provider_picker", "provider:")):
+        rows = menu_rows(controls, screen)
+        if len({label(n) for n in rows}) < 2:
+            continue
+        for row in rows:
+            name = label(row)
+            if (not marked_row(row) and name not in ("asl", "echo")
+                    and len([n for n in buttons if label(n) == name]) == 1
+                    and row.get("enabled") == row.get("clickable") == "true"):
+                try:
+                    android.target(row)
+                except android.Problem:
+                    continue
+                actions[prefix + name] = row
+        return screen, actions
     if "update available" in titles and labels == {"later", "open download page"}:
         add("defer_update", "later")
         return "update", actions

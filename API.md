@@ -264,3 +264,23 @@ was attempted. Read /screen again after the transition. A missing, ambiguous
 or previously attempted step returns 409. Never automatically retry a timed-out
 tap. Each setup screen allows one attempt per lease. Use manual control if a
 step remains visible. An open directory or tour does not establish radio readiness.
+
+### Network navigation (0.4.2)
+
+Open the desired dropdown manually and GET `/screen`. In the general
+`network_picker` or `dmr_provider_picker`, use one returned action with
+POST `/v1/sessions/{id}/navigation`, for example `{"action":"network:dmr"}`
+or `{"action":"provider:tgif"}`. Selecting a provider can change the active
+connection. The console sends these actions only on explicit button clicks.
+
+The service checks the visible menu and unique enabled row again. A 202
+reports an attempted tap only. Inspect the resulting screen to verify it.
+A 409 means the step is unavailable. A menu is blocked after a tap until
+GET /screen recognizes a network directory or DMR directory. Use manual
+controls for other outcomes. No automated scrolling or master selection.
+
+The provider sheet can show a radio dot while exposing no checked or selected
+row. In that case provider is null. visible_providers lists recognized rows
+only. DMR directory and dmr_add_talkgroup detection do not establish an
+active connection. Only explicit TG or Talkgroup numeric button labels
+populate visible_talkgroups. Bare numbers and editable values remain masked.

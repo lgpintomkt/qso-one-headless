@@ -86,9 +86,9 @@ class Console:
                 data = await request.json()
             except ValueError:
                 raise web.HTTPBadRequest()
-            if request.path == "/onboarding":
+            if request.path in ("/onboarding", "/navigation"):
                 try:
-                    async with self.session.http.post(self.session.url + "/onboarding", json=data,
+                    async with self.session.http.post(self.session.url + request.path, json=data,
                                                       timeout=20, raise_for_status=False) as response:
                         if response.status == 202:
                             return web.Response(text="Step sent. Inspect again to confirm.")
@@ -113,7 +113,7 @@ class Console:
         app = web.Application(client_max_size=4096)
         for path in ("/", "/frame", "/screen"):
             app.router.add_get(path, self.handle, allow_head=False)
-        for path in ("/input", "/end", "/onboarding"):
+        for path in ("/input", "/end", "/onboarding", "/navigation"):
             app.router.add_post(path, self.handle)
         return app
 
