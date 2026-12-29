@@ -1,4 +1,8 @@
 """WSLg host input for lifecycle.py. Stdout must be a private pipe."""
+import base64
+import pwd
+import tempfile
+from pathlib import Path
 import getpass
 import json
 import math
@@ -107,7 +111,107 @@ def save_clip(path):
         clip[:] = bytes(len(clip))
 
 
+def login_path():
+    # Keep one encrypted login per local WSL account, outside the checkout.
+    return Path(pwd.getpwuid(os.getuid()).pw_dir) / ".config/qso-one-headless/login.dpapi"
+
+
+def dpapi(data, *, decrypt=False):
+    """Only the fixed PowerShell program is passed on the command line."""
+    exe = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
+    operation = "Unprotect" if decrypt else "Protect"
+    script = """
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Security
+$bytes = [Convert]::FromBase64String([Console]::In.ReadLine())
+$scope = [Security.Cryptography.DataProtectionScope]::CurrentUser
+$result = [Security.Cryptography.ProtectedData]::OPERATION($bytes, $null, $scope)
+[Console]::Out.WriteLine([Convert]::ToBase64String($result))
+""".replace("OPERATION", operation)
+    try:
+        proc = subprocess.run([exe, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
+                              input=base64.b64encode(data) + b"\n", stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, cwd="/mnt/c/Windows", timeout=15, check=True)
+        result = base64.b64decode(proc.stdout.strip(), validate=True)
+        if not result:
+            raise ValueError()
+        return result
+    except (OSError, ValueError, subprocess.SubprocessError):
+        sys.exit("Windows login protection unavailable. Check WSL interoperability and Windows account.")
+
+
+def valid_pair(pair):
+    return (isinstance(pair, list) and len(pair) == 2 and
+            all(isinstance(s, str) and s.isascii() and s.isprintable() and 0 < len(s) <= 128 for s in pair))
+
+
+def prompt_login():
+    warnings.simplefilter("error", getpass.GetPassWarning)
+    pair = [getpass.getpass("QSO One email (hidden): "), getpass.getpass("Password (hidden): ")]
+    if not valid_pair(pair):
+        sys.exit("Expected 1 to 128 printable ASCII characters per field.")
+    return pair
+
+
+def store_login(path, pair):
+    if not valid_pair(pair):
+        sys.exit("Invalid login.")
+    raw = json.dumps(pair).encode()
+    encrypted = dpapi(raw)
+    if encrypted == raw or dpapi(encrypted, decrypt=True) != raw:
+        sys.exit("Credential protection check failed. Login unchanged.")
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    directory = path.parent.lstat()
+    if (not stat.S_ISDIR(directory.st_mode) or directory.st_uid != os.getuid()
+            or directory.st_mode & 0o077):
+        sys.exit("Login directory must be private and owned by this user.")
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+        try:
+            f.write(encrypted)
+            f.flush()
+            os.fsync(f.fileno())
+            os.replace(f.name, path)
+        finally:
+            Path(f.name).unlink(missing_ok=True)
+
+
+def saved_login(path):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+            or info.st_mode & 0o077 or not 0 < info.st_size <= 8192):
+        sys.exit("Invalid local login file or permissions.")
+    try:
+        pair = json.loads(dpapi(path.read_bytes(), decrypt=True))
+    except ValueError:
+        sys.exit("Invalid saved login. Run save-login again.")
+    if not valid_pair(pair):
+        sys.exit("Invalid saved login. Run save-login again.")
+    return pair
+
+
+def manage_login(action):
+    path = login_path()
+    if action == "--login-status":
+        print("Saved login available." if saved_login(path) else "No saved login.")
+        return
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        sys.exit("Use an interactive WSL terminal.")
+    if action == "--forget-login":
+        path.unlink(missing_ok=True)
+        print("Local saved login removed.")
+        return
+    print("Save or replace this WSL user's QSO One login. Programs running as your Windows user can decrypt it.")
+    store_login(path, prompt_login())
+    print("Saved and verified the encrypted login locally.")
+
+
 if __name__ == "__main__":
+    if len(sys.argv) == 2 and sys.argv[1] in ("--save-login", "--login-status", "--forget-login"):
+        manage_login(sys.argv[1])
+        sys.exit(0)
     if len(sys.argv) == 3 and sys.argv[1] == "--record" and sys.stdin.isatty():
         save_clip(sys.argv[2])
         sys.exit(0)
@@ -121,10 +225,11 @@ if __name__ == "__main__":
         sys.exit(0)
     if not sys.stdin.isatty() or not stat.S_ISFIFO(os.fstat(1).st_mode) or sys.argv[1:] not in (["1"], ["0"]):
         sys.exit("Use the WSL lifecycle launcher.")
-    warnings.simplefilter("error", getpass.GetPassWarning)
-    login = [getpass.getpass("QSO One email (hidden): "), getpass.getpass("Password (hidden): ")]
-    if not all(s.isascii() and s.isprintable() and 0 < len(s) <= 128 for s in login):
-        sys.exit("Expected 1 to 128 printable ASCII characters per field.")
+    login = saved_login(login_path())
+    if login is None:
+        login = prompt_login()
+    else:
+        print("Using your saved QSO One login.", file=sys.stderr)
     input_prompt = "Press Enter to authorize sign-in and start microphone capture. "
     if path:
         input_prompt = "Press Enter to sign in and use the selected setup clip. "

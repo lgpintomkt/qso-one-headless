@@ -737,3 +737,23 @@ Only complete QSO One trees are accepted. Check reader_rechecks, fast_reads,
 legacy_reads and reader_fallback. If the reader falls back, reader_failure_stage
 locates the last operation, and reader_error distinguishes timeout, EOF,
 I/O and invalid responses. No exception messages or screen contents are logged.
+
+### Optional local login for the WSL test client
+
+Run the launcher as your normal WSL user with save-login to enter or
+replace one QSO One login. Use login-status to test retrieval without
+printing either field, and forget-login to delete the local file.
+These commands require no Docker, Android guest or QSO One network login.
+They fetch the pinned source on first use. Never put credentials on the
+command line. Saving verifies local encryption and decryption only.
+
+The client uses Windows PowerShell through WSL interoperability and
+Windows DPAPI CurrentUser. The encrypted pair lives in
+~/.config/qso-one-headless/login.dpapi inside WSL, separate from recordings
+and source. Programs running under the same Windows identity with access
+to that file can decrypt it. Use a private account. The launcher passes the
+decrypted pair through its existing private session input only for test
+and warm, after the operator authorizes sign-in. Setup stops at the login
+screen. With no saved login, hidden prompts work as before. No plaintext
+storage fallback is provided. Deleting the local file does not change the
+account password or revoke an active session.
