@@ -84,6 +84,10 @@ class Session:
                     mark(report["attempted"])
                     await asyncio.sleep(.25)
                     continue
+                if "picker_status" in report:
+                    mark("network_choice_unavailable")
+                    return dict(screen=report["screen"], permission=None, attempted=sent,
+                                picker_status=report["picker_status"], picker_rechecks=report["picker_rechecks"])
                 if report.get("already_attempted") or report["screen"] == "unknown":
                     # Observe Flutter transitions without resubmitting the action.
                     until = asyncio.get_running_loop().time() + 3

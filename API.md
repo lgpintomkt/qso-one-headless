@@ -883,3 +883,15 @@ operator's licence and diagnostics choices.
 For unclaimed guests, standby.last_failure includes timings, welcome_attempted
 and update_attempted. Screen and focus errors can include a fixed reason
 such as missing_tree, licence_controls_unavailable or permission_prompt.
+
+## Initial network picker (0.8.3)
+
+When the picker appears before the requested network button is usable,
+automatic onboarding with the fast reader schedules up to eight extra
+observations within five seconds. A read already in progress can finish
+later. A ready button incurs no extra wait. A screen change ends the
+check. Only one selection is attempted per lease.
+
+If the choice remains unavailable, the response includes picker_rechecks
+and picker_status (missing, ambiguous, unavailable or invalid_bounds).
+The reader summary also records ready when the target passes inspection.

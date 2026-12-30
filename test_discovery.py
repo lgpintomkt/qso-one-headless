@@ -99,6 +99,51 @@ class Inspection(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(discovery.snapshot(self.page(discovery.PICKER, "DMR", "DMR"))["actions"])
         self.assertFalse(discovery.snapshot(self.page("Other", "DMR private"))["visible_networks"])
 
+    async def test_picker_late_card_one_tap(self):
+        import fast_reader
+        reader = fast_reader.Reader({})
+        page = self.page(discovery.PICKER, "DMR")
+        frames = [discovery.snapshot(xml) for xml in (
+            self.page(discovery.PICKER, "EchoLink"),
+            page.replace('enabled="true"', 'enabled="false"'),
+            page.replace("[30,40]", "[10,20]"), page, page)]
+        attempted = {"microphone_setup"}
+        with patch("android.verify_focus"), patch("android.shell") as shell, patch(
+                "discovery.asyncio.sleep", new_callable=AsyncMock), patch(
+                "discovery.inspect_screen", side_effect=frames):
+            async with fast_reader.bind(reader, "onboarding"):
+                result = await discovery.next_setup("dmr", attempted)
+                self.assertEqual(result["attempted"], "select:dmr")
+                self.assertTrue((await discovery.next_setup("dmr", attempted))["already_attempted"])
+            shell.assert_awaited_once_with("input tap 20 30", 3)
+            self.assertEqual(reader.timings["picker_rechecks"], 3)
+
+    async def test_picker_duplicate_stops(self):
+        import fast_reader
+        frame = discovery.snapshot(self.page(discovery.PICKER, "DMR", "DMR"))
+        with patch("android.shell") as shell, patch("discovery.asyncio.sleep", new_callable=AsyncMock), patch(
+                "discovery.inspect_screen", return_value=frame) as inspect:
+            async with fast_reader.bind(fast_reader.Reader({}), "onboarding"):
+                result = await discovery.next_setup("dmr", set())
+            self.assertEqual(result["picker_status"], "ambiguous")
+            self.assertEqual(inspect.await_count, 9)
+            shell.assert_not_awaited()
+
+    async def test_picker_changed_screen_stops(self):
+        import fast_reader
+        frames = [discovery.snapshot(self.page(discovery.PICKER)),
+                  discovery.snapshot(self.page("Hardware PTT button users", "Continue"))]
+        with patch("android.shell") as shell, patch("discovery.asyncio.sleep", new_callable=AsyncMock), patch(
+                "discovery.inspect_screen", side_effect=frames):
+            async with fast_reader.bind(fast_reader.Reader({}), "onboarding"):
+                result = await discovery.next_setup("dmr", set())
+            self.assertEqual(result["screen"], "hardware_ptt_tip")
+            shell.assert_not_awaited()
+
+    def test_picker_text_labels(self):
+        xml = self.page(discovery.PICKER, "DMR&#10;Digital voice talkgroups").replace("content-desc=", "text=")
+        self.assertEqual(discovery.snapshot(xml)["actions"], ["select:dmr"])
+
     async def test_delayed_tour_after_directory(self):
         import fast_reader
         reader = fast_reader.Reader({})

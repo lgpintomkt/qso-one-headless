@@ -79,8 +79,8 @@ def snapshot(xml, prompt=False):
 
     initial = not prompt and any(
         n.get("package") == android.PKG and n.get("visible-to-user") != "false"
-        and n.get("class", "").endswith(".View")
-        and normalize(n.get("content-desc", "")) == PICKER for n in tree.iter("node"))
+        and n.get("class", "").split(".")[-1] in ("View", "TextView")
+        and normalize(n.get("content-desc") or n.get("text", "")) == PICKER for n in tree.iter("node"))
 
     def visit(source, parent):
         for node in source.findall("node"):
@@ -98,7 +98,7 @@ def snapshot(xml, prompt=False):
             for key in ("text", "content-desc", "hint"):
                 value = normalize(node.get(key, ""))
                 # Flutter combines the card heading and explanatory text.
-                if initial and kind == "Button" and key == "content-desc" and not private:
+                if initial and kind == "Button" and key in ("content-desc", "text") and not private:
                     for name in NETWORKS.values():
                         if value.startswith((name + " ", name + ", ", name + ": ")):
                             value = name
@@ -329,10 +329,45 @@ async def advance(action, attempted):
     return await apply_step(await inspect_screen(), action, attempted)
 
 
+def picker_status(report, network):
+    rows = [n for n in report["controls"] if n["class"] == "Button" and label(n) == network]
+    if not rows:
+        return "missing"
+    if len(rows) != 1:
+        return "ambiguous"
+    if "select:" + network not in report["actions"]:
+        return "unavailable"
+    try:
+        android.target(rows[0])
+    except android.Problem:
+        return "invalid_bounds"
+    return "ready"
+
+
 async def next_setup(network, attempted, *, skip_mic=False):
     """One guarded action. Allow the first directory to reveal a delayed tour."""
     report = await inspect_screen()
     reader = fast_reader.current.get()
+    if (report["screen"] == "initial_network_picker" and report["application"] == "qso_one"
+            and report["screen"] not in attempted):
+        # The heading can arrive several frames before the network cards.
+        deadline = asyncio.get_running_loop().time() + 5
+        for checks in range(9):
+            status = picker_status(report, network)
+            if reader:
+                reader.timings["picker_rechecks"] = checks
+                reader.timings["picker_status"] = status
+            if status == "ready":
+                break
+            if (not reader or reader.disabled or checks == 8
+                    or asyncio.get_running_loop().time() >= deadline):
+                return dict(screen=report["screen"], application="qso_one", actions=[],
+                            picker_status=status, picker_rechecks=checks)
+            await asyncio.sleep(.35)
+            report = await inspect_screen()
+            if report["screen"] != "initial_network_picker" or report["application"] != "qso_one":
+                return dict(screen=report["screen"], application=report["application"],
+                            permission=report.get("permission"), actions=[])
     if (network == "dmr" and "hardware_ptt_tip" in attempted
             and "screen_tour" not in attempted and "tour_checked" not in attempted
             and report["screen"] == "dmr_directory" and reader and not reader.disabled):
