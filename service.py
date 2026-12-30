@@ -17,7 +17,7 @@ import ptt
 import mic_test
 
 SOCKET = "/run/qso-one-headless/guest.sock"
-VERSION = "0.8.3"
+VERSION = "0.8.4"
 BOOT_SECONDS = int(os.getenv("HEADLESS_BOOT_SECONDS", "360"))
 if not 60 <= BOOT_SECONDS <= 900:
     raise ValueError("HEADLESS_BOOT_SECONDS must be between 60 and 900")
@@ -55,6 +55,7 @@ class Lease:
         self.channels = {}
         self.guard = asyncio.Lock()
         self.attempted_steps = set()
+        self.mic_pending = False
         self.mic_progress = {}
         self.touch = transport.GuestTouch()
         self.display = options.get("display", "png")
@@ -152,7 +153,12 @@ class Lease:
         async with asyncio.timeout(75):
             await android.verify_licence_prompt()
             self.mark("handoff_s")
-            await android.grant_microphone(self.notify)
+            if self.options.get("defer_mic"):
+                await self.notify("Deferring microphone until setup skip")
+                self.mic_pending = await android.defer_microphone()
+                self.timings["mic_deferred"] = self.mic_pending
+            if not self.mic_pending:
+                await android.grant_microphone(self.notify)
             await android.advance_setup(self.notify, licensed=self.options["licensed"],
                                         private=self.options["private"], attempted=self.attempted_steps)
 
@@ -328,13 +334,16 @@ class Station:
             data = await request.json() if request.can_read_body else {}
         except (ValueError, web.HTTPBadRequest):
             raise web.HTTPBadRequest(text="Invalid JSON")
-        if (not isinstance(data, dict) or set(data) - {"mode", "licensed", "private", "login", "display", "audio", "ptt", "defer_login"}
+        if (not isinstance(data, dict) or set(data) - {"mode", "licensed", "private", "login", "display", "audio", "ptt", "defer_login", "defer_mic"}
                 or data.get("mode", "ephemeral") != "ephemeral"
-                or any(type(data[k]) is not bool for k in ("licensed", "private", "ptt", "defer_login") if k in data)):
+                or any(type(data[k]) is not bool for k in ("licensed", "private", "ptt", "defer_login", "defer_mic") if k in data)):
             raise web.HTTPBadRequest(text="Invalid session options")
         if (data.get("display", "png") not in ("png", "off", *bridge.PROFILES)
                 or data.get("audio", "relay") not in bridge.FORMATS):
             raise web.HTTPBadRequest(text="Unsupported media options")
+        if data.get("defer_mic") and not (self.standby_enabled and data.get("defer_login")
+                and data.get("ptt") and os.getenv("HEADLESS_MICROPHONE") == "1"):
+            raise web.HTTPBadRequest(text="Deferred microphone requires standby, deferred login and enabled PTT audio")
         if data.get("ptt") and (os.getenv("HEADLESS_PTT") != "1" or data.get("audio") != "relay"):
             raise web.HTTPForbidden(text="PTT disabled or missing Relay audio")
         if ("audio" in data or data.get("display", "png") in bridge.PROFILES) and not self.worker.online():
@@ -441,6 +450,8 @@ class Station:
         elif change and not test and request.can_read_body:
             raise web.HTTPBadRequest(text="Disconnect takes no body")
 
+        if lease.mic_pending and change and not (onboarding and auto and data.get("skip_mic")):
+            raise web.HTTPConflict(text="Microphone setup pending", headers={"X-Radio-Conflict": "mic_pending"})
         if (lease.state != "ready" or lease.stop.is_set() or lease.guard.locked()
                 or lease.touch.last or "media" in lease.channels or "radio" in lease.channels
                 or asyncio.get_running_loop().time() >= lease.deadline):
@@ -493,6 +504,16 @@ class Station:
                     if onboarding and auto:
                         result = await discovery.next_setup(data["next"], lease.attempted_steps,
                                                             skip_mic=data.get("skip_mic", False))
+                        if lease.mic_pending and (result.get("attempted") == "skip_mic_test"
+                                or result.get("previous_screen") == "initial_network_picker"):
+                            started = asyncio.get_running_loop().time()
+                            lease.timings["mic_restored"] = False
+                            if not await android.restore_microphone():
+                                raise web.HTTPServiceUnavailable(text="Microphone grant unconfirmed",
+                                                                 headers={"X-Radio-Conflict": "mic_unconfirmed"})
+                            lease.timings["mic_restore_s"] = round(asyncio.get_running_loop().time() - started, 3)
+                            lease.timings["mic_restored"] = True
+                            lease.mic_pending = False
                         return web.json_response(result, status=202 if "attempted" in result else 200)
                     if onboarding:
                         navigation = (data["action"] == "open_master_picker" or
@@ -538,6 +559,8 @@ class Station:
         lease = self.lookup(request)
         kind = request.match_info["kind"]
         if kind == "ptt":
+            if lease.mic_pending:
+                raise web.HTTPConflict(text="Microphone setup pending")
             async with fast_reader.bind(lease.reader, "ptt"):
                 return await ptt.serve(request, lease)
         if ((kind == "audio" and "audio" not in lease.options)

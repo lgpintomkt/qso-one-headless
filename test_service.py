@@ -97,7 +97,7 @@ class StationTest(unittest.IsolatedAsyncioTestCase):
                                  "HTTP 409 at mic-test screen_changed frames=0")
                 self.command.assert_not_awaited()
 
-    async def lifecycle_case(self, *, blocked=False, absent=False, deferred=False, standby=False, quick=False):
+    async def lifecycle_case(self, *, blocked=False, absent=False, deferred=False, standby=False, quick=False, defer_mic=False):
         import lifecycle
         import radio
         from test_mic_test import page
@@ -141,6 +141,11 @@ class StationTest(unittest.IsolatedAsyncioTestCase):
         change = self.enterContext(patch("radio.change", side_effect=[
             active, radio.Screen("dmr_directory", "disconnected", **ready)]))
         stages = []
+        verified = {}
+        def emit(stage, **fields):
+            stages.append(stage)
+            if stage == "Connection verified":
+                verified.update(fields)
         clip = bytearray() if quick else bytearray([40])*320000
         task = asyncio.create_task(peer())
         try:
@@ -159,7 +164,7 @@ class StationTest(unittest.IsolatedAsyncioTestCase):
                 reader = lambda private: (["email", "password"], lambda: self.fail("read clip") if quick else clip)
             run = lifecycle.exercise(str(self.client.make_url("/")).rstrip("/"), TOKEN,
                                      login=["email", "password"], licensed=True, private=True,
-                                     recording=clip, input_reader=reader, skip_mic=quick, emit=lambda stage, **kw: stages.append(stage))
+                                     recording=clip, input_reader=reader, skip_mic=quick, defer_mic=defer_mic, emit=emit)
             if absent or blocked:
                 with self.assertRaises(ExceptionGroup) as error:
                     await run
@@ -169,6 +174,8 @@ class StationTest(unittest.IsolatedAsyncioTestCase):
                 self.assertGreaterEqual(sample["packets"], 50)
                 self.assertFalse(sample["nonzero"])
                 self.assertIn("PTT readiness verified", stages)
+                self.assertGreater(verified["ready_to_connected_s"], 0)
+                self.assertTrue(verified["under_30s"])
                 self.assertEqual(stages[-2:], ["Reader summary", "Station released"])
             login.assert_awaited_once()
             if quick:
@@ -184,6 +191,32 @@ class StationTest(unittest.IsolatedAsyncioTestCase):
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+
+    async def test_deferred_mic_lifecycle(self):
+        with patch("android.defer_microphone", return_value=True) as defer, patch(
+                "android.restore_microphone", return_value=True) as restore, patch(
+                "android.grant_microphone") as early:
+            await self.lifecycle_case(deferred=True, standby=True, quick=True, defer_mic=True)
+            defer.assert_awaited_once()
+            early.assert_not_awaited()
+            restore.assert_awaited_once()
+        await self.client.delete("/v1/standby", headers=AUTH)
+
+    async def test_restore_failure_stops_before_connect(self):
+        import lifecycle
+        with patch("android.defer_microphone", return_value=True), patch(
+                "android.restore_microphone", return_value=False) as restore:
+            with self.assertRaises(ExceptionGroup) as error:
+                await self.lifecycle_case(deferred=True, standby=True, quick=True, defer_mic=True)
+            self.assertIn("503", lifecycle.cause(error.exception))
+            restore.assert_awaited_once()
+        await self.client.delete("/v1/standby", headers=AUTH)
+
+    async def test_defer_mic_requires_standby(self):
+        for value in (True, 1, "yes"):
+            response = await self.client.post("/v1/sessions", headers=AUTH, json={"defer_mic": value})
+            self.assertEqual(response.status, 400)
+        self.prepare.assert_not_awaited()
 
     async def test_quick_lifecycle(self):
         await self.lifecycle_case(deferred=True, standby=True, quick=True)

@@ -146,3 +146,19 @@ class NeutralStandby(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(android.Problem):
                 await android.prepare_standby(AsyncMock(), set())
             shell.assert_not_awaited()
+
+    async def test_defer_mic_requires_positive_marker(self):
+        with patch("android.shell", side_effect=["", "QSO_MIC_DEFERRED"]) as command:
+            self.assertFalse(await android.defer_microphone())
+            self.assertTrue(await android.defer_microphone())
+            script = command.await_args.args[0]
+            self.assertIn("granted=false", script)
+            self.assertNotIn("revoke", script)
+
+    async def test_restore_checks_grant(self):
+        with patch("android.shell", side_effect=["", "QSO_MIC_RESTORED"]) as command:
+            self.assertFalse(await android.restore_microphone())
+            self.assertTrue(await android.restore_microphone())
+            script = command.await_args.args[0]
+            self.assertLess(script.index("clear-permission-flags"), script.index("pm grant"))
+            self.assertLess(script.index("pm grant"), script.index("granted=true"))

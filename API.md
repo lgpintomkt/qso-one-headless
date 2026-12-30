@@ -895,3 +895,26 @@ check. Only one selection is attempted per lease.
 If the choice remains unavailable, the response includes picker_rechecks
 and picker_status (missing, ambiguous, unavailable or invalid_bounds).
 The reader summary also records ready when the target passes inspection.
+
+## Quick standby microphone timing (0.8.4)
+
+An experimental opt-in for fresh disposable guests adds `"defer_mic": true`
+to POST /v1/sessions. It requires a ready standby, deferred login, display
+off, explicit operator choices, Relay audio, PTT and enabled microphone
+support. Use automatic POST /onboarding with `{"next":"dmr","skip_mic":true}`.
+Omit defer_mic for calibration or the previous flow.
+
+After claim, the manager checks for an ungranted RECORD_AUDIO permission.
+It temporarily marks it denied to avoid waiting for a silent calibration.
+An existing grant is never revoked. If deferral cannot be confirmed the
+manager uses the normal early grant. After requesting the skip (or selecting
+a network if the wizard bypassed the test), it clears the temporary flags,
+grants the permission and checks Android's permission record. Until confirmed,
+connect and PTT remain blocked. On failure release the disposable session.
+The timings include mic_deferred and, when applicable, mic_restored and
+mic_restore_s. A verified permission does not establish that TX audio works.
+
+The lifecycle client measures ready_to_connected_s from station audio
+readiness through independent verification of the active group. under_30s
+indicates whether the unrounded interval was below 30 seconds. Warmup,
+sign-in, RX sampling, PTT readiness and hangup are outside this interval.
