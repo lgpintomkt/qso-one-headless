@@ -29,6 +29,45 @@ class ReadTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stats["reader_failure_stage"], "attributes")
         self.assertTrue(reader.disabled)
 
+    async def test_cancelled_frame_cannot_reach_another_request(self):
+        reader = fast_reader.Reader({})
+        stream = reader.reader = asyncio.StreamReader()
+        writer = reader.writer = MagicMock()
+        writer.drain = AsyncMock()
+        stream.feed_data(b"\x00\x00")
+        task = asyncio.create_task(reader.read())
+        await asyncio.sleep(0)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        writer.close.assert_called_once()
+        self.assertTrue(reader.disabled)
+        self.assertEqual(reader.timings["reader_error"], "cancelled")
+        async with fast_reader.bind(reader, "hangup"):
+            with patch("android.shell", return_value="fresh") as legacy:
+                self.assertEqual(await android.form_xml(), "fresh")
+                legacy.assert_awaited_once()
+        self.assertEqual(reader.timings["hangup_legacy_reads"], 1)
+        self.assertIsNone(fast_reader.current.get())
+
+    async def test_concurrent_reads_are_serialized(self):
+        reader = fast_reader.Reader({})
+        stream = reader.reader = asyncio.StreamReader()
+        writer = reader.writer = MagicMock()
+        writer.drain = AsyncMock()
+        first = asyncio.create_task(reader.read())
+        second = asyncio.create_task(reader.read())
+        await asyncio.sleep(0)
+        writer.write.assert_called_once_with(b"R")
+        for value in ("first", "second"):
+            data = f'<hierarchy><node package="{android.PKG}" text="{value}"/></hierarchy>'.encode()
+            stream.feed_data(len(data).to_bytes(4, "big") + data)
+        stream.feed_eof()
+        self.assertIn("first", await first)
+        self.assertIn("second", await second)
+        await reader.close()
+        self.assertEqual(reader.timings["fast_reads"], 2)
+
     async def test_changed_package_bounded(self):
         r = asyncio.StreamReader()
         r.feed_data((-3).to_bytes(4, "big", signed=True)*5)
@@ -56,7 +95,7 @@ class ReadTests(unittest.IsolatedAsyncioTestCase):
                 patch("android.adb_stream", return_value=(reader, writer)) as connect, \
                 patch.object(Path, "read_bytes", return_value=b"dex\nmock"), \
                 patch("android.shell", return_value="fallback") as shell:
-            async with fast_reader.during_setup(True, stats):
+            async with fast_reader.bind(fast_reader.for_lease(stats), "setup"):
                 self.assertIn("one", await android.form_xml())
                 self.assertIn("two", await android.form_xml())
                 shell.assert_not_awaited()
@@ -74,7 +113,7 @@ class ReadTests(unittest.IsolatedAsyncioTestCase):
     async def test_disabled_reported(self):
         stats = {}
         with patch.dict(os.environ, HEADLESS_FAST_READER="0"):
-            async with fast_reader.during_setup(True, stats):
+            async with fast_reader.bind(fast_reader.for_lease(stats), "setup"):
                 self.assertIsNone(fast_reader.current.get())
         self.assertFalse(stats["reader_enabled"])
         self.assertFalse(stats["reader_fallback"])

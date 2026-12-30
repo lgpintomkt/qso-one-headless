@@ -220,7 +220,7 @@ channel. Frame requests, heartbeats and bridge audio can continue.
 
 ### Interactive discovery (0.4.0)
 
-Authenticated GET `/v1/sessions/{id}/screen` takes one fresh UIAutomator dump
+Authenticated GET `/v1/sessions/{id}/screen` takes one fresh Android view tree
 on a ready lease. The ordinary control channel may stay open. An active touch,
 media channel or conflicting automation returns 409. A focus change, unknown
 foreground or missing hierarchy returns 503. Retry inspection after transitions.
@@ -399,7 +399,7 @@ provider change, search, scroll or talkgroup creation is performed.
 
 ### Confirmation after transient dump failures (0.5.1)
 
-After a single radio tap, at most five Android reads are attempted within
+With the legacy reader, a single radio tap allows up to five reads within
 the request deadline. Empty, malformed and node-less hierarchies consume
 a read without confirming or contradicting the previous observation.
 Two matching valid outcomes are still required. A valid intervening
@@ -702,15 +702,14 @@ directory. HEADLESS_CLIP selects one explicit client file for the WSL test.
 Without it, the existing capture remains memory-only. The frame count is
 a crude signal indicator and does not establish intelligibility.
 
-The optional setup reader runs only during display-off deferred onboarding
-and credential entry. Build it before building the backend with
+The optional reader covers the full station lifecycle as of 0.8.0. Build it before building the backend with
 `bash build-reader.sh`
 and set HEADLESS_FAST_READER=1 for the backend. The WSL launcher handles this
 automatically. The helper uses a private ADB pipe to return one fresh view
 tree per request. It opens no listener and cannot issue taps. Password text
 is omitted. A failed read closes the pipe and falls back to UIAutomator.
-The reader is closed before the station becomes ready. Ordinary screen
-checks remain in force for calibration, connection, hangup and PTT.
+The pipe stays open through the session. Ordinary screen checks remain
+in force for calibration, connection, hangup and PTT.
 
 The 0.6.2 launcher checks the reader build before allocating a guest.
 It uses docker create and docker cp with a stopped container so the legacy
@@ -718,7 +717,7 @@ builder can export the DEX without Buildx. Run the launcher in reader mode
 for the build check alone. A failed build stops the benchmark. Set
 HEADLESS_FAST_READER=0 explicitly for a baseline run. Check timings.reader_enabled,
 fast_reads and reader_fallback. On runtime failure, reader_failure_stage indicates
-the last stage reached and legacy_reads counts subsequent setup inspections.
+the last stage reached and legacy_reads counts subsequent fallback inspections.
 Measure form_s minus guest_s and ready_s minus submit_s separately.
 Compare repeat runs on the same station and with the same clip.
 
@@ -806,10 +805,39 @@ Use `await session.finish_setup(network="dmr", fast=True, skip_mic=True)`
 without a recording, or send `{"next":"dmr","skip_mic":true}` to the session
 onboarding endpoint for each step. The service taps “Continue without a
 microphone” once when the wizard exposes the enabled button. If that
-control is missing, the Python client waits up to five additional wizard
-observations and returns the observed screen. It does not submit audio.
+control is missing, the fast client allows up to 35 additional wizard
+observations with a 35-second polling budget before returning the observed
+screen. A pending observation may finish after that budget. It does not submit audio.
 
 The WSL quick mode retains Android microphone permission and the audio
 bridge for the PTT readiness check. It ignores HEADLESS_CLIP and skips
 local capture. A successful preflight cannot establish that QSO One sends
 microphone audio after skipping. Use persistent mode for calibration.
+
+### Session-wide Android reader (0.8.0)
+
+Build the DEX with `bash build-reader.sh` before the backend image build
+and set `HEADLESS_FAST_READER=1`. The WSL launcher does both by default.
+The HTTP and WebSocket protocols are unchanged. Each lease owns one
+private pipe from initial setup through release. A claimed standby keeps
+the pipe and resets its read counters. A new guest gets a new reader.
+
+Each request for a UI tree clears the Android accessibility cache and
+walks the current window. No coordinates or snapshots are cached across
+requests. The existing focus checks, session guard, talkgroup checks,
+single tap and two confirmation reads remain in place. Fast connection
+and hangup verification can observe a slow transition beyond the first
+five checks, up to 25 checks within the action deadline. Additional reads
+stop after a 12-second polling budget or on fallback. No tap is retried.
+A broken or cancelled frame disables that pipe for the remaining lease.
+The next read uses UIAutomator. Cancellation does not retry the operation.
+
+GET the session and inspect `timings`. With the reader enabled, fast_reads
+and legacy_reads are cumulative since allocation. Completed operations
+add counters such as onboarding_fast_reads, connect_fast_reads,
+state_fast_reads, ptt_fast_reads and hangup_fast_reads. A corresponding
+legacy_reads suffix indicates fallback. Zero per-operation totals are
+omitted. The WSL lifecycle prints a Reader summary before release when
+status is available. These counts describe UI reads, not RX/TX packets.
+Audio streaming, focus verification, taps and PTT release still use
+their own transports. For a comparison run, set HEADLESS_FAST_READER=0.

@@ -142,6 +142,7 @@ async def play(lease, clip):
     progress["phase"] = "warming" if button is not None else "playing"
     sent = 0
     due = clock.time()
+    next_check = 25
     try:
         # Play a second pass only while the same setup screen persists.
         for offset in range(0, len(clip) * 2, 320):
@@ -157,6 +158,7 @@ async def play(lease, clip):
                 trigger.result()
                 progress["starts"] += 1
                 started_at = sent
+                next_check = max(next_check, sent + 10)
                 trigger = button = None
                 progress["phase"] = "playing"
             if check and check.done():
@@ -187,7 +189,10 @@ async def play(lease, clip):
                         progress["phase"] = "warming"
                 else:
                     break
-            if check is None and button is None and trigger is None and sent >= 25:
+            if check is None and button is None and trigger is None and sent >= next_check:
+                # A warm pipe can outpace the meter. Limit snapshots to one
+                # per ten packets while keeping the 40 ms audio cadence.
+                next_check = sent + 10
                 check = asyncio.create_task(read_wizard(progress))
             if monitoring and sent % 100 == 50 and (probe is None or probe.done()):
                 if probe:

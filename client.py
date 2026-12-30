@@ -62,7 +62,9 @@ class Session:
             options["skip_mic"] = True
         sent = []
         waits = 0
-        for _ in range(len(steps) + 1 + (5 if skip_mic else 0)):
+        skip_deadline = None
+        max_waits = 35 if fast and skip_mic else 0
+        for _ in range(2 * len(steps) + 2 + max_waits):
             if fast:
                 async with self.http.post(self.url + "/onboarding", json=options,
                                           timeout=30, allow_redirects=False) as response:
@@ -71,11 +73,15 @@ class Session:
                     sent.append(report["attempted"])
                     await asyncio.sleep(.25)
                     continue
-                if report.get("already_attempted"):
-                    # Observe a delayed transition without resubmitting the action.
-                    await asyncio.sleep(.55)
-                    async with self.http.get(self.url + "/screen", timeout=27) as response:
-                        later = await response.json()
+                if report.get("already_attempted") or report["screen"] == "unknown":
+                    # Observe Flutter transitions without resubmitting the action.
+                    until = asyncio.get_running_loop().time() + 3
+                    while True:
+                        await asyncio.sleep(.4)
+                        async with self.http.get(self.url + "/screen", timeout=27) as response:
+                            later = await response.json()
+                        if later["screen"] != report["screen"] or asyncio.get_running_loop().time() >= until:
+                            break
                     if later["screen"] != report["screen"]:
                         continue
             else:
@@ -91,7 +97,11 @@ class Session:
             screen = report["screen"]
             if screen == "microphone_setup" and fast and skip_mic:
                 # The wizard can listen for a while before showing the skip button.
-                if "skip_mic_test" not in sent and waits < 5 and report["application"] == "qso_one":
+                now = asyncio.get_running_loop().time()
+                if skip_deadline is None:
+                    skip_deadline = now + 35
+                if ("skip_mic_test" not in sent and waits < max_waits and now < skip_deadline
+                        and report["application"] == "qso_one"):
                     waits += 1
                     await asyncio.sleep(.8)
                     continue

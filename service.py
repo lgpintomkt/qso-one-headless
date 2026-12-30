@@ -17,7 +17,7 @@ import ptt
 import mic_test
 
 SOCKET = "/run/qso-one-headless/guest.sock"
-VERSION = "0.7.3"
+VERSION = "0.8.0"
 BOOT_SECONDS = int(os.getenv("HEADLESS_BOOT_SECONDS", "360"))
 if not 60 <= BOOT_SECONDS <= 900:
     raise ValueError("HEADLESS_BOOT_SECONDS must be between 60 and 900")
@@ -48,6 +48,7 @@ class Lease:
         self.stop = asyncio.Event()
         self.started = asyncio.get_running_loop().time()
         self.timings = {}
+        self.reader = fast_reader.for_lease(self.timings)
         self.login_event = asyncio.Event()
         self.login_ready = False
         self.listeners = set()
@@ -70,9 +71,11 @@ class Lease:
     def claim(self, options):
         self.options = options
         self.configure_voice()
-        enabled = self.timings.get("reader_enabled", False)
-        self.timings.clear()
-        self.timings.update(reader_enabled=enabled, fast_reads=0, legacy_reads=0)
+        # Reset standby counters, retaining the state of this same pipe.
+        for key in list(self.timings):
+            if key not in {"reader_enabled", "reader_fallback", "reader_error", "reader_failure_stage"}:
+                del self.timings[key]
+        self.timings.update(fast_reads=0, legacy_reads=0)
         self.started = asyncio.get_running_loop().time()
         self.stage = "Rechecking licence prompt"
         self.renew()
@@ -173,7 +176,7 @@ class Lease:
         self.mark("guest_s")
         if self.prewarmed:
             await android.shell("svc power stayon true", 5)
-        async with fast_reader.during_setup(self.options.get("defer_login"), self.timings):
+        async with fast_reader.bind(self.reader, "setup"):
             await self.onboarding()
         self.mark("ready_s")
         self.state = "ready"
@@ -214,6 +217,9 @@ class Lease:
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+            # Stop all consumers (including PTT release) before closing the pipe.
+            if self.reader:
+                await self.reader.close()
             self.station.finished(self)
 
 
@@ -423,9 +429,12 @@ class Station:
                 or asyncio.get_running_loop().time() >= lease.deadline):
             headers = {"X-Mic-Conflict": "station_busy"} if test else None
             raise web.HTTPConflict(text="Station not available for inspection", headers=headers)
+        # Final component is a literal registered route, never a session id.
+        stage = request.path.rsplit("/", 1)[-1].replace("mic-test", "calibration")
         lease.channels["radio"] = asyncio.current_task()
         try:
-            async with lease.guard, asyncio.timeout(150 if test else 90 if change else 23):
+            async with lease.guard, asyncio.timeout(150 if test else 90 if change else 23), \
+                    fast_reader.bind(lease.reader, stage):
                 try:
                     if test:
                         lease.mic_progress = {"phase": "uploading"}
@@ -511,7 +520,8 @@ class Station:
         lease = self.lookup(request)
         kind = request.match_info["kind"]
         if kind == "ptt":
-            return await ptt.serve(request, lease)
+            async with fast_reader.bind(lease.reader, "ptt"):
+                return await ptt.serve(request, lease)
         if ((kind == "audio" and "audio" not in lease.options)
                 or (kind == "media" and (lease.voice or lease.display == "off" or "radio" in lease.channels))
                 or (kind == "control" and lease.display == "off")):

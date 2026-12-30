@@ -5,6 +5,7 @@ import re
 import xml.etree.ElementTree as ET
 
 import android
+import fast_reader
 
 
 class Rejected(Exception):
@@ -390,7 +391,13 @@ async def change(destination, *, expected_group=None):
         await android.shell(f"input tap {x} {y}", 3)
         hits = 0
         returned = 0
-        for _ in range(5):
+        # Fast reads can spend all five observations inside one animation.
+        # Extend only observation, never replay the tap or extend legacy retries.
+        reader = fast_reader.current.get()
+        until = asyncio.get_running_loop().time() + 12
+        for attempt in range(25):
+            if attempt >= 5 and (not reader or reader.disabled or asyncio.get_running_loop().time() >= until):
+                break
             await asyncio.sleep(.35)
             try:
                 screen = await observe(attempts=1)

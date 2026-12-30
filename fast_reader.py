@@ -1,4 +1,4 @@
-"""One private snapshot pipe per preparation task. No guest-side network listener."""
+"""One private snapshot pipe per station lease. No guest-side network listener."""
 import asyncio
 import contextvars
 import os
@@ -8,7 +8,7 @@ import xml.etree.ElementTree as ET
 
 import android
 
-current = contextvars.ContextVar("setup_reader", default=None)
+current = contextvars.ContextVar("lease_reader", default=None)
 DEX = Path(__file__).with_name("reader") / "classes.dex"
 
 
@@ -22,6 +22,7 @@ class Reader:
         self.stage = "dex"
         self.writer = None
         self.disabled = False
+        self.lock = asyncio.Lock()
 
     async def open(self):
         dex = DEX.read_bytes()
@@ -42,6 +43,21 @@ class Reader:
             raise ValueError()
 
     async def read(self):
+        # A cancelled request may leave a partial frame. Never reuse that
+        # channel or interpret its late reply as the next request's tree.
+        async with self.lock:
+            try:
+                return await self._read()
+            except asyncio.CancelledError:
+                self.timings.update(reader_fallback=True, reader_error="cancelled",
+                                    reader_failure_stage=self.stage)
+                self.disabled = True
+                if self.writer:
+                    self.writer.close()
+                    self.writer = None
+                raise
+
+    async def _read(self):
         if self.disabled:
             return None
         try:
@@ -90,24 +106,32 @@ class Reader:
                     self.writer.write(b"Q")
                     await self.writer.drain()
                     await self.reader.read(1)
-            except OSError:
+            except (OSError, RuntimeError):
                 pass
             finally:
                 self.writer.close()
                 self.writer = None
 
 
+def for_lease(timings):
+    enabled = os.getenv("HEADLESS_FAST_READER") == "1"
+    timings.update(reader_enabled=enabled, fast_reads=0, legacy_reads=0, reader_fallback=False)
+    return Reader(timings) if enabled else None
+
+
 @asynccontextmanager
-async def during_setup(enabled, timings):
-    timings.update(reader_enabled=bool(enabled and os.getenv("HEADLESS_FAST_READER") == "1"),
-                   fast_reads=0, legacy_reads=0, reader_fallback=False)
-    if not timings["reader_enabled"]:
-        yield
-        return
-    reader = Reader(timings)
+async def bind(reader, stage):
+    """HTTP and WebSocket requests run outside the lease's asyncio task."""
     token = current.set(reader)
+    stats = reader.timings if reader else {}
+    fast, legacy = stats.get("fast_reads", 0), stats.get("legacy_reads", 0)
     try:
         yield
     finally:
         current.reset(token)
-        await reader.close()
+        if reader:
+            for name, start in (("fast_reads", fast), ("legacy_reads", legacy)):
+                delta = stats.get(name, 0) - start
+                if delta > 0:
+                    key = stage + "_" + name
+                    stats[key] = stats.get(key, 0) + delta

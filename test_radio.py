@@ -144,6 +144,31 @@ class MyTalkgroups(unittest.TestCase):
         self.assertFalse(radio.inspect(self.xml().replace("from scan", "other")).visible)
 
 
+def call_panel():
+    directory = MyTalkgroups().xml()
+    body = directory.removeprefix("<hierarchy>").removesuffix("</hierarchy>")
+    body = body.replace('content-desc="Connect to "', 'content-desc="Stop listening to"', 1)
+    body = body.replace('content-desc="My TGs"', 'content-desc="My TGs" clickable="true" bounds="[546,236][706,301]"')
+    def view(label):
+        return node(label).replace("text=", "content-desc=")
+    def wrap(content):
+        return f'<node class="android.view.View" package="{android.PKG}">{content}</node>'
+    panel = ''.join(view(v) for v in ("BrandMeister", "DMR", "Group", "TG 268401", "TG 268401",
+                                       "Listening (no traffic yet)", "TX", "RX"))
+    panel += node("PTT", True).replace("text=", "content-desc=")
+    panel += node("Disconnect", True).replace("text=", "content-desc=").replace(
+        "[10,20][30,60]", "[587,222][678,313]")
+    return "<hierarchy>" + wrap(panel) + wrap(wrap(body)) + "</hierarchy>"
+
+
+def ptt_panel():
+    xml = call_panel().replace('content-desc="PTT"', 'content-desc="PTT" selected="true"')
+    tx = node("Push to talk&#10;TX&#10;Push to talk", True).replace(
+        'text=', 'content-desc=').replace('[10,20][30,60]', '[42,912][678,1037]')
+    xml = xml.replace('</hierarchy>', tx + '</hierarchy>')
+    return xml
+
+
 class CallPanelTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.focus = self.enterContext(patch("android.verify_focus", new_callable=AsyncMock))
@@ -151,26 +176,13 @@ class CallPanelTest(unittest.IsolatedAsyncioTestCase):
         self.dump = self.enterContext(patch("android.form_xml", new_callable=AsyncMock))
         self.enterContext(patch("radio.asyncio.sleep", new_callable=AsyncMock))
         self.directory = MyTalkgroups().xml()
-        body = self.directory.removeprefix("<hierarchy>").removesuffix("</hierarchy>")
-        body = body.replace('content-desc="Connect to "', 'content-desc="Stop listening to"', 1)
-        body = body.replace('content-desc="My TGs"', 'content-desc="My TGs" clickable="true" bounds="[546,236][706,301]"')
-        def view(label):
-            return node(label).replace("text=", "content-desc=")
-        def wrap(content):
-            return f'<node class="android.view.View" package="{android.PKG}">{content}</node>'
-        panel = ''.join(view(v) for v in ("BrandMeister", "DMR", "Group", "TG 268401", "TG 268401",
-                                           "Listening (no traffic yet)", "TX", "RX"))
-        panel += node("PTT", True).replace("text=", "content-desc=")
-        panel += node("Disconnect", True).replace("text=", "content-desc=").replace(
-            "[10,20][30,60]", "[587,222][678,313]")
-        self.xml = "<hierarchy>" + wrap(panel) + wrap(wrap(body)) + "</hierarchy>"
+        self.xml = call_panel()
 
     def test_ptt_guard(self):
         import ptt
-        xml = self.xml.replace('content-desc="PTT"', 'content-desc="PTT" selected="true"')
+        xml = ptt_panel()
         tx = node("Push to talk&#10;TX&#10;Push to talk", True).replace(
             'text=', 'content-desc=').replace('[10,20][30,60]', '[42,912][678,1037]')
-        xml = xml.replace('</hierarchy>', tx + '</hierarchy>')
         self.assertEqual(ptt.target(radio.parse_dump(xml), 268401), (360, 974))
         self.assertIsNone(ptt.target(radio.parse_dump(xml), 9))
         for bad in (xml.replace(tx, tx * 2), xml.replace(tx, ''),
@@ -324,6 +336,17 @@ class ConnectRows(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(radio.Unconfirmed):
             await radio.change(268401)
         self.shell.assert_awaited_once()
+
+    async def test_fast_transition_waits_for_two_fresh_confirmations(self):
+        import fast_reader
+        reader = fast_reader.Reader({})
+        connected = CONNECTED.replace("268", "268401")
+        self.dump.side_effect = [self.xml] * 8 + [connected] * 2
+        async with fast_reader.bind(reader, "connect"):
+            result = await radio.change(268401)
+        self.assertEqual(result.talkgroup, 268401)
+        self.assertEqual(self.dump.await_count, 10)
+        self.shell.assert_awaited_once_with("input tap 606 792", 3)
 
     async def test_target_moved(self):
         self.dump.side_effect = [self.xml, self.xml.replace("757", "759").replace("827", "829")]

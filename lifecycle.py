@@ -1,12 +1,12 @@
 """API-only BrandMeister acceptance run. No Android access or transmit commands."""
 import asyncio
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, asynccontextmanager
 import json
 import os
 import sys
 import time
 
-from aiohttp import ClientResponseError
+from aiohttp import ClientError, ClientResponseError
 from check_station import overview, require, CheckFailure
 from client import station
 
@@ -106,6 +106,21 @@ def check_clip(recording):
 
 
 
+@asynccontextmanager
+async def report_reader(session, emit):
+    try:
+        yield
+    finally:
+        # Collect the last counters even when a radio operation failed.
+        # An unavailable status must never cause a retry of the action.
+        try:
+            status = await session.status()
+        except (ClientError, TimeoutError, OSError):
+            pass
+        else:
+            emit("Reader summary", timings=status.get("timings", {}))
+
+
 async def exercise(base, token, *, login, licensed, private, recording, group=268401, emit=report, input_reader=None, skip_mic=False):
     """The caller supplies a mutable buffer and grants exclusive use of it."""
     require(isinstance(recording, bytearray), "Expected a mutable recording")
@@ -123,7 +138,7 @@ async def exercise(base, token, *, login, licensed, private, recording, group=26
         emit("Starting display-off session", version=caps["version"])
         options = dict(defer_login=True) if input_reader else dict(login=login)
         async with station(base, token, display="off", audio="relay", ptt=True,
-                           licensed=licensed, private=private, **options) as session:
+                           licensed=licensed, private=private, **options) as session, report_reader(session, emit):
             if input_reader:
                 try:
                     await session.wait_login()

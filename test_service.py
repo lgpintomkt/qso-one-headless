@@ -162,7 +162,7 @@ class StationTest(unittest.IsolatedAsyncioTestCase):
                 self.assertGreaterEqual(sample["packets"], 50)
                 self.assertFalse(sample["nonzero"])
                 self.assertIn("PTT readiness verified", stages)
-                self.assertEqual(stages[-1], "Station released")
+                self.assertEqual(stages[-2:], ["Reader summary", "Station released"])
             login.assert_awaited_once()
             if quick:
                 playback.assert_not_awaited()
@@ -941,3 +941,85 @@ class StandbyTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status["standby"]["last_failure"]["stage"], "Rechecking licence prompt")
         self.assertFalse(status["login_ready"])
         self.sign.assert_not_awaited()
+
+
+class LifecycleReaderTest(unittest.IsolatedAsyncioTestCase):
+    asyncSetUp = StationTest.asyncSetUp
+    create = StationTest.create
+    wait = StationTest.wait
+    ws = StationTest.ws
+    attach_worker = StationTest.attach_worker
+
+    async def test_one_pipe_across_http_audio_setup_and_ptt(self):
+        import android
+        import test_radio
+        from unittest.mock import MagicMock, call
+        from pathlib import Path
+        self.enterContext(patch.dict("os.environ", HEADLESS_FAST_READER="1",
+                                     HEADLESS_PTT="1", HEADLESS_MICROPHONE="1"))
+        self.enterContext(patch.object(Path, "read_bytes", return_value=b"dex\nmock"))
+        self.enterContext(patch("android.verify_focus"))
+        shell = self.enterContext(patch("android.shell"))
+        pipe, writer = asyncio.StreamReader(), MagicMock()
+        writer.drain = AsyncMock()
+        pipe.feed_data(b"QSO1")
+        def frame(xml):
+            data = xml.encode()
+            pipe.feed_data(len(data).to_bytes(4, "big") + data)
+        directory = test_radio.DIRECTORY.replace("268", "268401")
+        panel = test_radio.ptt_panel()
+        tip = """<hierarchy><node package="com.qsoone.qso_one" class="android.view.View"
+          content-desc="Hardware PTT button users"><node package="com.qsoone.qso_one"
+          class="android.widget.Button" enabled="true" clickable="true" content-desc="Continue"
+          bounds="[56,1103][664,1194]"/></node></hierarchy>"""
+        picker = """<hierarchy><node package="com.qsoone.qso_one" class="android.view.View"
+                  content-desc="Which network would you like to start with?"/></hierarchy>"""
+        for tree in [directory, picker, directory, tip, directory, directory, directory,
+                     panel, panel, panel, panel, panel, test_radio.MyTalkgroups().xml(),
+                     test_radio.MyTalkgroups().xml()]:
+            frame(tree)
+        pipe.feed_eof()
+        connect = self.enterContext(patch("android.adb_stream", return_value=(pipe, writer)))
+        async def prepare(*args, **kwargs):
+            self.assertEqual(await android.form_xml(), directory)
+            return "disabled"
+        self.prepare.side_effect = prepare
+        worker = await self.attach_worker()
+        await self.create(display="off", audio="relay", ptt=True)
+        start = await worker.receive_json(timeout=1)
+        await worker.send_json({"session": start["start"], "ready": True})
+        await self.wait()
+        async def api(method, name, **kwargs):
+            res = await self.client.request(method, self.path+name, headers=AUTH, **kwargs)
+            self.assertIn(res.status, (200, 202), await res.text())
+            return await res.json()
+        self.assertEqual((await api("POST", "/mic-test", data=bytes([40])*320000))["result"], "advanced")
+        self.assertEqual((await api("GET", "/state"))["talkgroup"], None)
+        self.assertEqual((await api("POST", "/onboarding", json={"next":"dmr"}))["attempted"], "continue_ptt_tip")
+        await api("GET", "/screen")
+        request = dict(network="dmr", server="brandmeister", talkgroup=268401)
+        real_sleep = asyncio.sleep
+        async def short_sleep(seconds):
+            await real_sleep(0)
+        with patch("radio.asyncio.sleep", short_sleep):
+            result = await api("POST", "/connect", json=request)
+            self.assertEqual(result["talkgroup"], 268401)
+            sock = await self.ws("ptt?talkgroup=268401")
+            self.assertIn("ready", await sock.receive_json(timeout=1))
+            await sock.send_json({"cancel": True})
+            self.assertEqual((await sock.receive_json(timeout=1))["result"], "cancelled")
+            await sock.close()
+            result = await api("POST", "/hangup", json={"talkgroup":268401})
+            self.assertEqual(result["connection"], "disconnected")
+        timings = (await api("GET", ""))["timings"]
+        for key, n in dict(setup=1, calibration=1, state=1, onboarding=1, screen=1, connect=4, ptt=1, hangup=4).items():
+            self.assertEqual(timings[key+"_fast_reads"], n)
+        self.assertEqual(timings["legacy_reads"], 0)
+        self.assertEqual(timings["fast_reads"], 14)
+        connect.assert_awaited_once()
+        self.assertEqual(shell.await_args_list, [call("input tap 360 1148", 3),
+                         call("input tap 20 40", 3), call("input tap 632 267", 3)])
+        writer.close.assert_not_called()
+        await self.client.delete(self.path, headers=AUTH)
+        writer.close.assert_called_once()
+        self.assertEqual(writer.write.call_args_list[-1], call(b"Q"))
