@@ -57,7 +57,7 @@ class Reader:
                     self.writer = None
                 raise
 
-    async def _read(self):
+    async def _read(self, *, recover=True):
         if self.disabled:
             return None
         try:
@@ -90,6 +90,19 @@ class Reader:
                 self.timings["fast_reads"] = self.timings.get("fast_reads", 0) + 1
                 return text
         except (OSError, EOFError, ValueError, ET.ParseError, android.Problem) as exc:
+            # Timeout can leave arbitrary bytes in flight. Retire this pipe
+            # before requesting a fresh tree. Never retry caller input.
+            if isinstance(exc, TimeoutError) and self.stage in ("snapshot", "frame"):
+                stats = self.timings
+                stats["reader_timeouts"] = stats.get("reader_timeouts", 0) + 1
+                if recover and stats.get("reader_restarts", 0) < 2:
+                    stats["reader_restarts"] = stats.get("reader_restarts", 0) + 1
+                    await self.close()
+                    self.disabled = False
+                    fresh = await self._read(recover=False)
+                    if fresh is not None:
+                        stats["reader_recoveries"] = stats.get("reader_recoveries", 0) + 1
+                    return fresh
             self.timings["reader_error"] = ("timeout" if isinstance(exc, TimeoutError) else
                                             "eof" if isinstance(exc, EOFError) else
                                             "io" if isinstance(exc, OSError) else "invalid")

@@ -147,18 +147,27 @@ class NeutralStandby(unittest.IsolatedAsyncioTestCase):
                 await android.prepare_standby(AsyncMock(), set())
             shell.assert_not_awaited()
 
-    async def test_defer_mic_requires_positive_marker(self):
-        with patch("android.shell", side_effect=["", "QSO_MIC_DEFERRED"]) as command:
-            self.assertFalse(await android.defer_microphone())
-            self.assertTrue(await android.defer_microphone())
-            script = command.await_args.args[0]
-            self.assertIn("granted=false", script)
-            self.assertNotIn("revoke", script)
+    async def test_transition_uses_guarded_onboarding_only(self):
+        from aiohttp import web, ClientSession
+        from aiohttp.test_utils import TestServer
+        from client import Session
+        replies = [
+            {"attempted": "skip_mic_test"},
+            {"screen": "microphone_setup", "already_attempted": True},
+            {"screen": "unknown"},
+            {"attempted": "select:dmr"},
+            {"screen": "dmr_directory", "actions": [], "application": "qso_one"},
+        ]
 
-    async def test_restore_checks_grant(self):
-        with patch("android.shell", side_effect=["", "QSO_MIC_RESTORED"]) as command:
-            self.assertFalse(await android.restore_microphone())
-            self.assertTrue(await android.restore_microphone())
-            script = command.await_args.args[0]
-            self.assertLess(script.index("clear-permission-flags"), script.index("pm grant"))
-            self.assertLess(script.index("pm grant"), script.index("granted=true"))
+        async def advance(request):
+            self.assertEqual(await request.json(), {"next": "dmr", "skip_mic": True})
+            return web.json_response(replies.pop(0))
+
+        app = web.Application()
+        app.router.add_post("/onboarding", advance)
+        async with TestServer(app) as server, ClientSession(raise_for_status=True) as http:
+            session = Session(http, str(server.make_url("/")).rstrip("/"))
+            result = await session.finish_setup(skip_mic=True, fast=True)
+        self.assertEqual(result["attempted"], ["skip_mic_test", "select:dmr"])
+        self.assertEqual(result["screen"], "dmr_directory")
+        self.assertFalse(replies)

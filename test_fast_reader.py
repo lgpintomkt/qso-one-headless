@@ -13,6 +13,45 @@ import fast_reader
 
 
 class ReadTests(unittest.IsolatedAsyncioTestCase):
+    async def test_timeout_recovers_only_on_a_new_pipe(self):
+        reader = fast_reader.Reader({})
+        stream = reader.reader = MagicMock()
+        old = reader.writer = MagicMock()
+        old.drain = AsyncMock()
+        stream.readexactly = AsyncMock(side_effect=TimeoutError)
+        stream.read = AsyncMock(return_value=b"late")
+        xml = f'<hierarchy><node package="{android.PKG}" text="fresh"/></hierarchy>'.encode()
+        new = asyncio.StreamReader()
+        new.feed_data(b"QSO1" + len(xml).to_bytes(4, "big") + xml)
+        new.feed_eof()
+        writer = MagicMock()
+        writer.drain = AsyncMock()
+        with patch.object(Path, "read_bytes", return_value=b"dex\nmock"), patch(
+                "android.adb_stream", return_value=(new, writer)) as connect:
+            self.assertEqual(await reader.read(), xml.decode())
+            connect.assert_awaited_once()
+        old.close.assert_called_once()
+        self.assertEqual(reader.timings["reader_recoveries"], 1)
+        self.assertFalse(reader.timings.get("reader_fallback"))
+        self.assertFalse(reader.disabled)
+        await reader.close()
+
+    async def test_repeated_timeout_falls_back_once(self):
+        reader = fast_reader.Reader({})
+        async def open_pipe():
+            reader.writer = MagicMock()
+            reader.writer.drain = AsyncMock()
+            reader.reader = MagicMock()
+            reader.reader.readexactly = AsyncMock(side_effect=TimeoutError)
+            reader.reader.read = AsyncMock(return_value=b"")
+        with patch.object(reader, "open", side_effect=open_pipe) as start:
+            self.assertIsNone(await reader.read())
+            self.assertIsNone(await reader.read())
+            self.assertEqual(start.await_count, 2)
+        self.assertTrue(reader.disabled)
+        self.assertEqual(reader.timings["reader_timeouts"], 2)
+        self.assertTrue(reader.timings["reader_fallback"])
+
     async def test_transient_and_permanent(self):
         r = asyncio.StreamReader()
         xml = f'<hierarchy><node package="{android.PKG}"/></hierarchy>'.encode()

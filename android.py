@@ -120,27 +120,6 @@ async def grant_microphone(notify):
             await notify("Android microphone permission unconfirmed")
 
 
-MIC_PERMISSION = f"{PKG} android.permission.RECORD_AUDIO"
-
-
-async def defer_microphone():
-    """Only for a newly claimed disposable guest. Never revoke an existing grant."""
-    reply = await shell(
-        f"dumpsys package {PKG} | grep -F 'android.permission.RECORD_AUDIO: granted=false' >/dev/null"
-        f" && pm set-permission-flags {MIC_PERMISSION} user-set user-fixed"
-        " && echo QSO_MIC_DEFERRED", 6)
-    return reply.strip() == "QSO_MIC_DEFERRED"
-
-
-async def restore_microphone():
-    reply = await shell(
-        f"pm clear-permission-flags {MIC_PERMISSION} user-set user-fixed"
-        f" && pm grant {MIC_PERMISSION}"
-        f" && dumpsys package {PKG} | grep -F 'android.permission.RECORD_AUDIO: granted=true' >/dev/null"
-        " && echo QSO_MIC_RESTORED", 8)
-    return reply.strip() == "QSO_MIC_RESTORED"
-
-
 class StandbyPending(Problem):
     """Fixed diagnostic codes only. No raw screen text."""
 

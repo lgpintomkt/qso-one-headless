@@ -71,6 +71,8 @@ class Session:
                 on_step(step=step, duration_s=round(now - previous, 3))
             previous = now
 
+        transition = None
+        transition_until = 0
         waits = 0
         skip_deadline = None
         max_waits = 35 if fast and skip_mic else 0
@@ -80,6 +82,7 @@ class Session:
                                           timeout=30, allow_redirects=False) as response:
                     report = await response.json()
                 if "attempted" in report:
+                    transition = None
                     sent.append(report["attempted"])
                     mark(report["attempted"])
                     await asyncio.sleep(.25)
@@ -89,16 +92,16 @@ class Session:
                     return dict(screen=report["screen"], permission=None, attempted=sent,
                                 picker_status=report["picker_status"], picker_rechecks=report["picker_rechecks"])
                 if report.get("already_attempted") or report["screen"] == "unknown":
-                    # Observe Flutter transitions without resubmitting the action.
-                    until = asyncio.get_running_loop().time() + 3
-                    while True:
+                    # Let the next guarded /onboarding read handle a changed
+                    # page directly. The server records each attempted screen.
+                    if transition != report["screen"]:
+                        transition = report["screen"]
+                        transition_until = clock() + 3
+                    if clock() < transition_until:
                         await asyncio.sleep(.4)
-                        async with self.http.get(self.url + "/screen", timeout=27) as response:
-                            later = await response.json()
-                        if later["screen"] != report["screen"] or asyncio.get_running_loop().time() >= until:
-                            break
-                    if later["screen"] != report["screen"]:
                         continue
+                else:
+                    transition = None
             else:
                 for attempt in range(3):
                     try:

@@ -89,6 +89,29 @@ class Inspection(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(discovery.snapshot(self.page(title, *buttons))["actions"], [step])
             self.assertFalse(discovery.snapshot(self.page("Other", *buttons))["actions"])
 
+    async def test_explicit_mic_skip_with_companion(self):
+        import fast_reader
+        title = "Let's set up your microphone"
+        skip = "Continue without a microphone"
+        for other in ("Start test", "Test microphone", "Start microphone test", "Continue"):
+            reader = fast_reader.Reader({})
+            xml = self.page(title, other, skip).replace("[10,20][30,40]", "[30,30][50,50]", 1)
+            frame = discovery.snapshot(xml)
+            attempted = set()
+            with patch("android.verify_focus"), patch("android.shell") as shell, patch(
+                    "discovery.inspect_screen", return_value=frame):
+                async with fast_reader.bind(reader, "onboarding"):
+                    self.assertNotIn("attempted", await discovery.next_setup("dmr", attempted))
+                    result = await discovery.next_setup("dmr", attempted, skip_mic=True)
+                    self.assertEqual(result["attempted"], "skip_mic_test")
+                    await discovery.next_setup("dmr", attempted, skip_mic=True)
+                shell.assert_awaited_once_with("input tap 20 30", 3)
+                self.assertEqual(reader.timings["mic_skip_observations"], {"skip_available": 1})
+        for buttons in ((skip, skip), ("Continue",), (skip, "Unknown"), (skip, "Start test", "Continue")):
+            self.assertFalse(discovery.snapshot(self.page(title, *buttons))["actions"])
+        disabled = self.page(title, skip).replace('enabled="true"', 'enabled="false"')
+        self.assertFalse(discovery.snapshot(disabled)["actions"])
+
     def test_combined_labels(self):
         xml = self.page(discovery.PICKER, "DMR&#10;Digital voice talkgroups", "EchoLink, private",
                         "AllStarLink Repeaters and nodes", "IAX Direct&#10;private", "M17")

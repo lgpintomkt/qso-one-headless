@@ -896,23 +896,26 @@ If the choice remains unavailable, the response includes picker_rechecks
 and picker_status (missing, ambiguous, unavailable or invalid_bounds).
 The reader summary also records ready when the target passes inspection.
 
-## Quick standby microphone timing (0.8.4)
+## Quick standby and reader recovery (0.8.5)
 
-An experimental opt-in for fresh disposable guests adds `"defer_mic": true`
-to POST /v1/sessions. It requires a ready standby, deferred login, display
-off, explicit operator choices, Relay audio, PTT and enabled microphone
-support. Use automatic POST /onboarding with `{"next":"dmr","skip_mic":true}`.
-Omit defer_mic for calibration or the previous flow.
+Quick sessions use the normal early microphone grant. Remove the experimental
+0.8.4 defer_mic option from POST /v1/sessions. Continue using skip_mic=true
+with automatic onboarding. The wizard can now present its explicit
+"Continue without a microphone" button alongside a known start or continue
+button. The skip path never presses those other buttons. If the skip remains
+unavailable, the normal wait still applies. The reader summary reports
+mic_skip_observations by fixed category without recording labels or audio.
 
-After claim, the manager checks for an ungranted RECORD_AUDIO permission.
-It temporarily marks it denied to avoid waiting for a silent calibration.
-An existing grant is never revoked. If deferral cannot be confirmed the
-manager uses the normal early grant. After requesting the skip (or selecting
-a network if the wizard bypassed the test), it clears the temporary flags,
-grants the permission and checks Android's permission record. Until confirmed,
-connect and PTT remain blocked. On failure release the disposable session.
-The timings include mic_deferred and, when applicable, mic_restored and
-mic_restore_s. A verified permission does not establish that TX audio works.
+During transitions the fast client requests the next guarded onboarding
+step directly. Each screen can still trigger only one action. Connection and
+hangup still require fresh checks before and after the tap.
+
+After a snapshot or frame timeout the reader retires the pipe and requests
+a fresh hierarchy on a new pipe. It allows one restart per read and up to
+two per standby or claimed session. A second consecutive timeout falls back
+to legacy reads. A cancellation or invalid frame never triggers recovery.
+The timings report reader_timeouts, reader_restarts and reader_recoveries
+when applicable. No input is repeated during recovery.
 
 The lifecycle client measures ready_to_connected_s from station audio
 readiness through independent verification of the active group. under_30s

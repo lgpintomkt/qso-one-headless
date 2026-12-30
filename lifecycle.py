@@ -123,7 +123,7 @@ async def report_reader(session, emit):
             emit("Reader summary", timings=status.get("timings", {}))
 
 
-async def exercise(base, token, *, login, licensed, private, recording, group=268401, emit=report, input_reader=None, skip_mic=False, defer_mic=False):
+async def exercise(base, token, *, login, licensed, private, recording, group=268401, emit=report, input_reader=None, skip_mic=False):
     """The caller supplies a mutable buffer and grants exclusive use of it."""
     require(isinstance(recording, bytearray), "Expected a mutable recording")
     try:
@@ -139,9 +139,6 @@ async def exercise(base, token, *, login, licensed, private, recording, group=26
                 "Missing station capabilities")
         emit("Starting display-off session", version=caps["version"])
         options = dict(defer_login=True) if input_reader else dict(login=login)
-        if defer_mic:
-            require(skip_mic and input_reader, "Deferred microphone requires quick standby")
-            options["defer_mic"] = True
         async with station(base, token, display="off", audio="relay", ptt=True,
                            licensed=licensed, private=private, **options) as session, report_reader(session, emit):
             if input_reader:
@@ -281,8 +278,7 @@ if __name__ == "__main__":
                 sys.exit(0)
             asyncio.run(exercise(base, token, login=None, recording=bytearray(), licensed=True,
                                  private=os.environ["HEADLESS_PRIVATE"] == "1", input_reader=read_input,
-                                 skip_mic=sys.argv[1:] == ["--quick"],
-                                 defer_mic=sys.argv[1:] == ["--quick"] and os.getenv("QSO_DEFER_MIC") == "1"))
+                                 skip_mic=sys.argv[1:] == ["--quick"]))
         else:
             require(not sys.argv[1:], "Invalid mode")
             config = json.loads(sys.stdin.buffer.readline(2048))

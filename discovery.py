@@ -307,8 +307,10 @@ def classify(controls):
         if len(buttons) == 1 and labels == {"finish"}:
             add("finish_mic_test", "finish")
             return "microphone_complete", actions
-        if labels in ({"try again", "continue without a microphone"}, {"continue without a microphone"}):
-            add("skip_mic_test", "continue without a microphone")
+        skip = "continue without a microphone"
+        companions = {"try again", "continue", "start test", "test microphone", "start microphone test"}
+        if (skip in labels and len(buttons) == len(labels) <= 2 and labels - {skip} <= companions):
+            add("skip_mic_test", skip)
         return "microphone_setup", actions
     if PICKER in titles:
         for name in labels.intersection(NETWORKS):
@@ -390,6 +392,23 @@ async def next_setup(network, attempted, *, skip_mic=False):
               "hardware_ptt_tip": "continue_ptt_tip", "screen_tour": "skip_tour"}.get(name)
     if skip_mic and name == "microphone_setup":
         action = "skip_mic_test"
+        if reader and name not in attempted:
+            stats = reader.timings
+            labels = [label(n) for n in report.get("controls", []) if n["class"] == "Button"]
+            if action in report["actions"]:
+                phase = "skip_available"
+            elif "continue without a microphone" in labels:
+                phase = "skip_unavailable"
+            elif not labels:
+                phase = "no_buttons"
+            elif "continue" in labels:
+                phase = "continue_only"
+            elif any(x in labels for x in ("start test", "start microphone test", "test microphone")):
+                phase = "start_visible"
+            else:
+                phase = "other_buttons"
+            counts = stats.setdefault("mic_skip_observations", {})
+            counts[phase] = counts.get(phase, 0) + 1
     if action and action in report["actions"] and name not in attempted:
         result = await apply_step(report, action, attempted)
         if result:
