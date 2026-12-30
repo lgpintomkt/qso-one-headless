@@ -169,6 +169,7 @@ async def exercise(base, token, *, login, licensed, private, recording, group=26
             try:
                 setup = await session.finish_setup(
                     recording=None if skip_mic else recording, skip_mic=skip_mic, fast=True,
+                    on_step=lambda **step: emit("Onboarding step", **step),
                     on_mic=lambda result: emit("Calibration", **result))
             except ClientResponseError as error:
                 if error.request_info.url.path.endswith("/mic-test"):
@@ -183,13 +184,24 @@ async def exercise(base, token, *, login, licensed, private, recording, group=26
             emit("Setup observation", **setup)
             require(setup["screen"] in ("dmr_directory", "unknown", "network_directory"),
                     "Onboarding stopped before the directory")
+            tour_attempted = "skip_tour" in setup["attempted"]
             for attempt in range(5):
                 state = await observe(session)
+                if state["screen"] == "screen_tour":
+                    if not tour_attempted and attempt < 4:
+                        started = time.monotonic()
+                        await session.dismiss_tour()
+                        tour_attempted = True
+                        emit("Onboarding step", step="late_skip_tour",
+                             duration_s=round(time.monotonic()-started, 3))
+                    await asyncio.sleep(.4)
+                    continue
                 if state["screen"] == "dmr_directory" and state["provider_status"] == "on":
                     break
                 require(state["screen"] in ("unknown", "dmr_directory", "dmr_busy"),
                         "Unexpected radio state")
                 await asyncio.sleep(1)
+            require(state["screen"] != "screen_tour", "Tour still visible before connect")
             require(state["screen"] == "dmr_directory" and state["provider_status"] == "on"
                     and state["call_type"] == "group" and group in state["connectable_talkgroups"],
                     "Expected a visible, connectable BrandMeister group")
@@ -214,6 +226,12 @@ def cause(error):
         suffix = " at " + action if action in {
             "sessions", "login", "connect", "state", "ptt", "screen", "mic-test", "onboarding", "hangup", "audio"
         } else ""
+        if action in ("connect", "hangup", "state") and error.status == 409 and error.headers:
+            reason = error.headers.get("X-Radio-Conflict")
+            if reason in {"station_busy", "talkgroup_changed", "screen_changed", "tour_visible",
+                          "target_moved", "directory_unstable", "target_unavailable", "provider_off",
+                          "group_mode_required", "group_not_visible", "antenna_unavailable"}:
+                suffix += " " + reason
         if action == "mic-test" and error.status == 409 and error.headers:
             reason = error.headers.get("X-Mic-Conflict")
             if reason in {"station_busy", "already_attempted", "screen_changed",

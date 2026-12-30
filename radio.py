@@ -279,6 +279,10 @@ def inspect(xml):
 
 
 def inspect_tree(tree, xml):
+    # The tour can appear over a still-clickable directory during startup.
+    labels = {(n.get("content-desc") or n.get("text", "")).strip().casefold() for n in tree.iter("node")}
+    if {"keep screen on", "skip", "next"} <= labels:
+        return Screen("screen_tour")
     panel = call_panel(tree)
     if panel is not None:
         return panel
@@ -374,7 +378,29 @@ async def change(destination, *, expected_group=None):
         return screen.connection == "connected" and screen.talkgroup == destination
 
     first = await observe()
+    reader = fast_reader.current.get()
+    if destination is not None and reader and not reader.disabled:
+        # Separate frames even when using a warm snapshot pipe.
+        await asyncio.sleep(.25)
     second = await observe()
+    if destination is not None:
+        for attempt in range(4):
+            if "screen_tour" in (first.name, second.name):
+                raise Rejected("tour_visible")
+            if first == second:
+                break
+            # A change in *other* rows may resolve. Never chase a moved
+            # antenna, changed provider, different call type or popup.
+            if not all(s.name == "dmr_directory" and s.provider_status == "on"
+                       and s.call_type == "group" and destination in s.targets for s in (first, second)):
+                raise Rejected("screen_changed")
+            if first.targets[destination] != second.targets[destination]:
+                raise Rejected("target_moved")
+            if attempt == 3 or not reader or reader.disabled:
+                raise Rejected("directory_unstable")
+            await asyncio.sleep(.35)
+            reader.timings["connect_rechecks"] = reader.timings.get("connect_rechecks", 0) + 1
+            first, second = second, await observe()
     if expected_group is not None and (second.talkgroup != expected_group or
                                        second.call_type != "group" or second.provider_status != "on"):
         raise Rejected("talkgroup_changed")
@@ -384,6 +410,14 @@ async def change(destination, *, expected_group=None):
         return second
     key = destination if destination is not None else "disconnect"
     if key not in second.targets:
+        if destination is not None and second.name == "dmr_directory":
+            if second.provider_status == "off":
+                raise Rejected("provider_off")
+            if second.call_type in ("auto", "private call"):
+                raise Rejected("group_mode_required")
+            if destination not in second.visible:
+                raise Rejected("group_not_visible")
+            raise Rejected("antenna_unavailable")
         raise Rejected("target_unavailable")
     x, y = second.targets[key]
     await android.verify_focus()

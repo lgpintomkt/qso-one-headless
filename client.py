@@ -46,7 +46,7 @@ class Session:
                                   timeout=155, allow_redirects=False) as response:
             return await response.json()
 
-    async def finish_setup(self, network="dmr", *, recording=None, skip_mic=False, on_mic=None, fast=False):
+    async def finish_setup(self, network="dmr", *, recording=None, skip_mic=False, on_mic=None, fast=False, on_step=None):
         """Drive only the known setup pages. Return at any operator decision."""
         if network not in ("dmr", "echolink"):
             raise ValueError("Unsupported initial network")
@@ -61,6 +61,16 @@ class Session:
         if skip_mic:
             options["skip_mic"] = True
         sent = []
+        clock = asyncio.get_running_loop().time
+        previous = clock()
+
+        def mark(step):
+            nonlocal previous
+            now = clock()
+            if on_step:
+                on_step(step=step, duration_s=round(now - previous, 3))
+            previous = now
+
         waits = 0
         skip_deadline = None
         max_waits = 35 if fast and skip_mic else 0
@@ -71,6 +81,7 @@ class Session:
                     report = await response.json()
                 if "attempted" in report:
                     sent.append(report["attempted"])
+                    mark(report["attempted"])
                     await asyncio.sleep(.25)
                     continue
                 if report.get("already_attempted") or report["screen"] == "unknown":
@@ -99,20 +110,24 @@ class Session:
                 # The wizard can listen for a while before showing the skip button.
                 now = asyncio.get_running_loop().time()
                 if skip_deadline is None:
+                    mark("waiting_for_mic_skip")
                     skip_deadline = now + 35
                 if ("skip_mic_test" not in sent and waits < max_waits and now < skip_deadline
                         and report["application"] == "qso_one"):
                     waits += 1
                     await asyncio.sleep(.8)
                     continue
+                mark("mic_skip_unavailable")
                 return dict(screen=screen, permission=None, attempted=sent)
             if screen == "microphone_setup" and (recording is not None or not skip_mic):
                 if recording is None or "mic_test" in sent:
                     return dict(screen=screen, permission=None, attempted=sent)
+                mark("microphone_setup")
                 result = await self.microphone_test(recording)
                 if on_mic:
                     on_mic(result)
                 sent.append("mic_test")
+                mark("mic_test")
                 if result["result"] not in ("advanced", "continue_requested", "finish_requested"):
                     return dict(screen=screen, permission=None, attempted=sent, microphone=result)
                 await asyncio.sleep(.8)
@@ -120,14 +135,23 @@ class Session:
             step = steps.get(screen)
             if (not step or step in sent or step not in report["actions"]
                     or report["application"] != "qso_one"):
+                mark(screen)
                 return dict(screen=screen, permission=report.get("permission"), attempted=sent)
             async with self.http.post(self.url + "/onboarding", json={"action": step},
                                       timeout=30, allow_redirects=False) as response:
                 if response.status != 202:
                     raise RuntimeError("Setup step unconfirmed")
             sent.append(step)
+            mark(step)
             await asyncio.sleep(.8)
         raise RuntimeError("Setup incomplete")
+
+    async def dismiss_tour(self):
+        """The server rechecks the exact tour and enforces one skip per lease."""
+        async with self.http.post(self.url + "/onboarding", json={"action": "skip_tour"},
+                                  timeout=30, allow_redirects=False) as response:
+            if response.status != 202:
+                raise RuntimeError("Tour dismissal unconfirmed")
 
     async def connect_dmr(self, talkgroup):
         data = {"network": "dmr", "server": "brandmeister", "talkgroup": talkgroup}

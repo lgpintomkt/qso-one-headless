@@ -348,6 +348,40 @@ class ConnectRows(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.dump.await_count, 10)
         self.shell.assert_awaited_once_with("input tap 606 792", 3)
 
+    async def test_stabilize_other_rows_before_one_tap(self):
+        import fast_reader
+        reader = fast_reader.Reader({})
+        changed = self.xml.replace(self.row, self.row + self.row.replace("268401", "268940")
+                                   .replace("738","938").replace("845","945").replace("736","936")
+                                   .replace("861","1061").replace("757","957").replace("827","1027"))
+        self.assertIn(268401, radio.inspect(changed).targets)
+        self.assertNotEqual(radio.inspect(self.xml), radio.inspect(changed))
+        self.dump.side_effect = [self.xml, changed, changed] + [ptt_panel()] * 2
+        async with fast_reader.bind(reader, "connect"):
+            self.assertEqual((await radio.change(268401)).talkgroup, 268401)
+        self.assertEqual(reader.timings["connect_rechecks"], 1)
+        self.shell.assert_awaited_once_with("input tap 606 792", 3)
+
+    async def test_tour_interrupts_preflight(self):
+        from test_discovery import Inspection
+        tour = Inspection().page("Keep screen on", "Skip", "Next")
+        self.dump.side_effect = [self.xml, tour]
+        with self.assertRaisesRegex(radio.Rejected, "tour_visible"):
+            await radio.change(268401)
+        self.shell.assert_not_awaited()
+
+    async def test_unstable_directory_has_a_limit(self):
+        import fast_reader
+        a = radio.inspect(self.xml)
+        b = radio.inspect(self.xml)
+        b.visible += (9,)
+        with patch("radio.observe", side_effect=[a,b,a,b,a]) as read:
+            async with fast_reader.bind(fast_reader.Reader({}), "connect"):
+                with self.assertRaisesRegex(radio.Rejected, "directory_unstable"):
+                    await radio.change(268401)
+            self.assertEqual(read.await_count, 5)
+        self.shell.assert_not_awaited()
+
     async def test_target_moved(self):
         self.dump.side_effect = [self.xml, self.xml.replace("757", "759").replace("827", "829")]
         with self.assertRaises(radio.Rejected):

@@ -126,11 +126,18 @@ class StationTest(unittest.IsolatedAsyncioTestCase):
         if quick:
             pages = [page(), retry, pages[-1]]
             playback = self.enterContext(patch("mic_test.play"))
+        if quick:
+            from test_discovery import Inspection
+            import discovery
+            pages.append(discovery.snapshot(Inspection().page("Keep screen on", "Skip", "Next")))
         self.enterContext(patch("discovery.inspect_screen", side_effect=pages))
         ready = dict(provider_status="on", call_type="group")
         directory = radio.Screen("dmr_directory", targets={9 if absent else 268401: (606, 792)}, **ready)
         active = radio.Screen("dmr_connected", "connected", 268401, **ready)
-        self.enterContext(patch("radio.observe", side_effect=[directory, active, directory]))
+        observations = [directory, active, directory]
+        if quick:
+            observations.insert(0, radio.Screen("screen_tour"))
+        self.enterContext(patch("radio.observe", side_effect=observations))
         change = self.enterContext(patch("radio.change", side_effect=[
             active, radio.Screen("dmr_directory", "disconnected", **ready)]))
         stages = []
@@ -168,6 +175,7 @@ class StationTest(unittest.IsolatedAsyncioTestCase):
                 playback.assert_not_awaited()
                 self.assertNotIn("Calibration", stages)
                 self.assertNotIn("Recording received", stages)
+                self.assertEqual(stages.count("Onboarding step"), 4)
             self.assertFalse(any(clip))
             self.assertEqual(change.await_args_list, [] if absent else [
                 call(268401), call(None, expected_group=268401)])
@@ -756,6 +764,20 @@ class StationTest(unittest.IsolatedAsyncioTestCase):
                 with patch("radio.change", return_value=radio.Screen("dmr_directory", "disconnected")) as fn:
                     self.assertEqual((await submit(268401)).status, 200)
                     fn.assert_awaited_once_with(None, expected_group=268401)
+
+    async def test_connect_diagnostics(self):
+        import radio, lifecycle
+        from client import Session
+        from aiohttp import ClientSession, ClientResponseError
+        await self.create()
+        await self.wait()
+        async with ClientSession(headers=AUTH, raise_for_status=True) as http:
+            session = Session(http, str(self.client.make_url(self.path)))
+            with patch("radio.change", side_effect=radio.Rejected("tour_visible")) as change:
+                with self.assertRaises(ClientResponseError) as err:
+                    await session.connect_dmr(268401)
+                self.assertEqual(lifecycle.cause(err.exception), "HTTP 409 at connect tour_visible")
+                change.assert_awaited_once_with(268401)
 
     async def test_dmr_api(self):
         import radio

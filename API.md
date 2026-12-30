@@ -660,7 +660,7 @@ async with station(base, token, licensed=licensed, private=private,
 With HEADLESS_SETUP=1 and microphone permission enabled, call
 session.finish_setup(recording=clip, fast=True) after the bridge is ready.
 POST /onboarding with {"next":"dmr"} or {"next":"echolink"} makes one
-fresh screen inspection under the station guard and applies at most one
+fresh screen inspection under the station guard (plus the delayed tour checks described below) and applies at most one
 known setup action. It returns 202 for a tap or 200 for a stopping point.
 By default it pauses at microphone calibration. It cannot submit credentials, accept licence
 terms, set diagnostics, connect a group or trigger PTT. The action-based
@@ -841,3 +841,31 @@ omitted. The WSL lifecycle prints a Reader summary before release when
 status is available. These counts describe UI reads, not RX/TX packets.
 Audio streaming, focus verification, taps and PTT release still use
 their own transports. For a comparison run, set HEADLESS_FAST_READER=0.
+
+### Directory stabilization and diagnostics (0.8.1)
+
+After the hardware PTT tip, fast DMR onboarding watches the first directory
+for a delayed introductory tour. Up to six additional inspections start
+within a three-second polling window. Only a recognized Skip control on
+the expected tour can be used, once per lease. GET /state can also report
+screen_tour. The lifecycle client handles that case before connecting
+through POST /onboarding with `{"action":"skip_tour"}`. The server
+rechecks the screen before input. A tour that arrives during POST /connect
+blocks the connection. Do not retry the connection automatically.
+
+Fast connection preflight separates its first pair of observations by
+250 ms. If unrelated directory rows change while the provider, group mode
+and requested target stay valid and its coordinates remain identical,
+the backend can make up to three further observations at 350 ms intervals.
+Two matching consecutive observations are required before one tap. Moving
+targets, changed modes, overlays and lost focus still stop the action.
+
+Radio HTTP 409 responses expose X-Radio-Conflict. The CLI reports a fixed
+reason such as station_busy, screen_changed, tour_visible, target_moved,
+directory_unstable, provider_off, group_mode_required, group_not_visible or
+antenna_unavailable. No raw screen text or credentials are included.
+
+The optional Python finish_setup(on_step=...) callback receives step and
+duration_s. Durations include the wait and inspections since the previous
+step. The separate late_skip_tour entry measures just that request. The
+session timings include tour_checks and connect_rechecks when used.

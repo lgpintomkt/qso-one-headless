@@ -17,7 +17,7 @@ import ptt
 import mic_test
 
 SOCKET = "/run/qso-one-headless/guest.sock"
-VERSION = "0.8.0"
+VERSION = "0.8.1"
 BOOT_SECONDS = int(os.getenv("HEADLESS_BOOT_SECONDS", "360"))
 if not 60 <= BOOT_SECONDS <= 900:
     raise ValueError("HEADLESS_BOOT_SECONDS must be between 60 and 900")
@@ -427,7 +427,7 @@ class Station:
         if (lease.state != "ready" or lease.stop.is_set() or lease.guard.locked()
                 or lease.touch.last or "media" in lease.channels or "radio" in lease.channels
                 or asyncio.get_running_loop().time() >= lease.deadline):
-            headers = {"X-Mic-Conflict": "station_busy"} if test else None
+            headers = {"X-Mic-Conflict" if test else "X-Radio-Conflict": "station_busy"}
             raise web.HTTPConflict(text="Station not available for inspection", headers=headers)
         # Final component is a literal registered route, never a session id.
         stage = request.path.rsplit("/", 1)[-1].replace("mic-test", "calibration")
@@ -506,7 +506,8 @@ class Station:
                     raise
                 return web.json_response(screen.public())
         except radio.Rejected as exc:
-            return web.json_response({"error": str(exc)}, status=409)
+            return web.json_response({"error": str(exc)}, status=409,
+                                     headers={"X-Radio-Conflict": str(exc)})
         except (radio.Unconfirmed, TimeoutError):
             return web.json_response({"error": "unconfirmed" if change else "timeout"}, status=504)
         except android.FocusLost as exc:

@@ -99,6 +99,35 @@ class Inspection(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(discovery.snapshot(self.page(discovery.PICKER, "DMR", "DMR"))["actions"])
         self.assertFalse(discovery.snapshot(self.page("Other", "DMR private"))["visible_networks"])
 
+    async def test_delayed_tour_after_directory(self):
+        import fast_reader
+        reader = fast_reader.Reader({})
+        directory = dict(screen="dmr_directory", application="qso_one", actions=[])
+        tour = discovery.snapshot(self.page("Keep screen on", "Skip", "Next", "Connect"))
+        attempted = {"hardware_ptt_tip"}
+        with patch("android.verify_focus"), patch("android.shell") as shell, patch(
+                "discovery.asyncio.sleep", new_callable=AsyncMock), patch(
+                "discovery.inspect_screen", side_effect=[directory, directory, tour, tour]):
+            async with fast_reader.bind(reader, "onboarding"):
+                result = await discovery.next_setup("dmr", attempted)
+                self.assertEqual(result["attempted"], "skip_tour")
+                self.assertTrue((await discovery.next_setup("dmr", attempted))["already_attempted"])
+            shell.assert_awaited_once_with("input tap 20 30", 3)
+            self.assertEqual(reader.timings["tour_checks"], 2)
+
+    async def test_no_tour_wait_once(self):
+        import fast_reader
+        reader = fast_reader.Reader({})
+        directory = dict(screen="dmr_directory", application="qso_one", actions=[])
+        attempted = {"hardware_ptt_tip"}
+        with patch("android.shell") as shell, patch("discovery.asyncio.sleep", new_callable=AsyncMock), patch(
+                "discovery.inspect_screen", return_value=directory) as inspect:
+            async with fast_reader.bind(reader, "onboarding"):
+                for _ in range(2):
+                    self.assertEqual((await discovery.next_setup("dmr", attempted))["screen"], "dmr_directory")
+            self.assertEqual(inspect.await_count, 8)
+            shell.assert_not_awaited()
+
     async def test_no_replay(self):
         attempted = set()
         xml = self.page("Keep screen on", "Skip", "Next", "Connect")

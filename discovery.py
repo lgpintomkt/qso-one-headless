@@ -1,8 +1,10 @@
 """Allowlisted foreground snapshots and explicit onboarding actions."""
+import asyncio
 import re
 import xml.etree.ElementTree as ET
 
 import android
+import fast_reader
 import radio
 
 LABELS = set("""
@@ -328,8 +330,23 @@ async def advance(action, attempted):
 
 
 async def next_setup(network, attempted, *, skip_mic=False):
-    """One fresh inspection under the station guard. No saved coordinates."""
+    """One guarded action. Allow the first directory to reveal a delayed tour."""
     report = await inspect_screen()
+    reader = fast_reader.current.get()
+    if (network == "dmr" and "hardware_ptt_tip" in attempted
+            and "screen_tour" not in attempted and "tour_checked" not in attempted
+            and report["screen"] == "dmr_directory" and reader and not reader.disabled):
+        until = asyncio.get_running_loop().time() + 3
+        for _ in range(6):
+            if reader.disabled or asyncio.get_running_loop().time() >= until:
+                break
+            await asyncio.sleep(.5)
+            report = await inspect_screen()
+            reader.timings["tour_checks"] = reader.timings.get("tour_checks", 0) + 1
+            if report["screen"] != "dmr_directory":
+                break
+        if report["screen"] == "dmr_directory":
+            attempted.add("tour_checked")
     name = report["screen"]
     action = {"welcome": "get_started", "update": "defer_update",
               "microphone_complete": "finish_mic_test",
