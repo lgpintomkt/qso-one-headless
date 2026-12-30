@@ -171,3 +171,41 @@ class NeutralStandby(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["attempted"], ["skip_mic_test", "select:dmr"])
         self.assertEqual(result["screen"], "dmr_directory")
         self.assertFalse(replies)
+
+    async def test_standby_update_interrupts_first_welcome_frame(self):
+        from test_discovery import Inspection
+        page = Inspection().page
+        welcome = page("QSO One", "Get Started").replace(
+            "</hierarchy>", '<node package="com.qsoone.qso_one" class="android.view.View" '
+            'content-desc="Amateur radio, reimagined."/></hierarchy>')
+        update = page("Update available", "Later", "Open download page")
+        licence = page("Are you a licensed amateur radio operator?", "Yes, I'm licensed", "No, not yet")
+        attempted = set()
+        with (patch("android.form_xml", side_effect=[welcome, update, update, update, licence]),
+              patch("android.a.sleep", new_callable=AsyncMock),
+              patch("android.verify_focus"), patch("android.shell") as shell):
+            await android.prepare_standby(AsyncMock(), attempted)
+            self.assertEqual(attempted, {"update"})
+            shell.assert_awaited_once_with("input tap 20 30", 3)
+
+    async def test_stalled_frame_refresh_does_not_repeat_input(self):
+        import fast_reader
+        from test_discovery import Inspection
+        page = Inspection().page
+        welcome = page("QSO One", "Get Started").replace(
+            "</hierarchy>", '<node package="com.qsoone.qso_one" class="android.view.View" '
+            'content-desc="Amateur radio, reimagined."/></hierarchy>')
+        reader = fast_reader.Reader({})
+        now = [android.a.get_running_loop().time()]
+        async def tick(seconds):
+            now[0] += 5
+        with (patch("android.form_xml", return_value=welcome), patch("android.a.sleep", tick),
+              patch("android.a.get_running_loop") as loop, patch.object(reader, "refresh") as refresh,
+              patch("android.verify_focus"), patch("android.shell") as shell):
+            loop.return_value.time.side_effect = lambda: now[0]
+            async with fast_reader.bind(reader, "setup"):
+                with self.assertRaisesRegex(android.StandbyPending, "welcome_visible"):
+                    await android.prepare_standby(AsyncMock(), set())
+            refresh.assert_awaited_once()
+            shell.assert_awaited_once()
+            self.assertGreater(reader.timings["standby_screens"]["welcome_visible"], 2)

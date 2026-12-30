@@ -150,27 +150,57 @@ async def verify_licence_prompt():
 async def prepare_standby(notify, attempted):
     # Fast snapshots can exhaust a fixed read count while Flutter is loading.
     # Limit elapsed time instead. No operator decisions are made in standby.
-    deadline = a.get_running_loop().time() + 48
+    from fast_reader import current
+    reader = current.get()
+    stats = reader.timings if reader else {}
+    counts = stats["standby_screens"] = {}
+    clock = a.get_running_loop().time
+    deadline = clock() + 48
     seen = set()
-    last = "missing_tree"
-    while a.get_running_loop().time() < deadline:
+    last = None
+    candidate = None
+    stalled = clock()
+    refreshed = False
+    while clock() + .4 < deadline:
         await a.sleep(.4)
+        if clock() >= deadline:
+            break
+        if reader and not reader.disabled and not refreshed and clock() - stalled >= 8:
+            # Drop a potentially stale accessibility window once on this
+            # guest. No input is repeated and operator choices stay untouched.
+            await reader.refresh()
+            refreshed = True
+            candidate = None
         try:
             async with a.timeout_at(deadline):
                 step = standby_step(await form_xml(seconds=12))
         except StandbyPending as exc:
             last = str(exc)
+            counts[last] = counts.get(last, 0) + 1
+            candidate = None
             continue
         except (TimeoutError, OSError, a.IncompleteReadError):
-            last = "read_unavailable"
+            if clock() >= deadline:
+                stats["standby_deadline"] = True
+                break
+            counts["read_unavailable"] = counts.get("read_unavailable", 0) + 1
+            candidate = None
             continue
         name, point = step
         if name == "licence":
+            counts["licence"] = 1
             return
         action = {"get started": "welcome", "later": "update"}[name]
         last = action + "_visible"
+        counts[last] = counts.get(last, 0) + 1
         if action in seen or (attempted is not None and action in attempted):
+            candidate = None
             continue
+        # A first frame may still be animating or about to show an update.
+        if candidate != step:
+            candidate = step
+            continue
+        candidate = None
         await verify_focus()
         if a.get_running_loop().time() >= deadline:
             break
@@ -181,7 +211,8 @@ async def prepare_standby(notify, attempted):
         x, y = point
         # Never retry an input, even if its acknowledgement is lost.
         await shell(f"input tap {x} {y}", 3)
-    raise StandbyPending(last)
+        stalled = clock()
+    raise StandbyPending(last or "read_unavailable")
 
 
 async def prepare(notify, *, licensed=False, private=None, attempted=None, standby=False):

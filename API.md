@@ -921,3 +921,15 @@ The lifecycle client measures ready_to_connected_s from station audio
 readiness through independent verification of the active group. under_30s
 indicates whether the unrounded interval was below 30 seconds. Warmup,
 sign-in, RX sampling, PTT readiness and hangup are outside this interval.
+
+## Standby screen transitions (0.8.6)
+
+The welcome and update buttons must match on two consecutive reads before
+a tap. Each is still attempted at most once. After eight seconds without
+progress the fast reader can reopen its accessibility connection once on
+the same guest. This does not reset the standby deadline or prior actions.
+
+standby_screens counts fixed screen categories in standby timings. If the
+deadline interrupts the last read, last_failure.reason retains the last
+observed screen category when possible. standby_reader_refresh indicates
+that the manager closed the previous reader for a fresh observation.

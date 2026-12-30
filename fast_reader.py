@@ -111,6 +111,15 @@ class Reader:
             await self.close()
             return None
 
+    async def refresh(self):
+        """Reopen on the next read, without reviving a failed pipe."""
+        async with self.lock:
+            if self.disabled or not self.writer:
+                return
+            await self.close()
+            self.disabled = False
+            self.timings["standby_reader_refresh"] = True
+
     async def close(self):
         self.disabled = True
         if self.writer:

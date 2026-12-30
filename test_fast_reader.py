@@ -13,6 +13,21 @@ import fast_reader
 
 
 class ReadTests(unittest.IsolatedAsyncioTestCase):
+    async def test_refresh_replaces_active_pipe_only(self):
+        reader = fast_reader.Reader({})
+        writer = reader.writer = MagicMock()
+        writer.drain = AsyncMock()
+        reader.reader = MagicMock()
+        reader.reader.read = AsyncMock(return_value=b"")
+        await reader.refresh()
+        writer.close.assert_called_once()
+        self.assertIsNone(reader.writer)
+        self.assertFalse(reader.disabled)
+        self.assertTrue(reader.timings["standby_reader_refresh"])
+        await reader.close()
+        await reader.refresh()
+        self.assertTrue(reader.disabled)
+
     async def test_timeout_recovers_only_on_a_new_pipe(self):
         reader = fast_reader.Reader({})
         stream = reader.reader = MagicMock()
