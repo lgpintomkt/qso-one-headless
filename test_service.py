@@ -899,6 +899,28 @@ class StandbyTest(unittest.IsolatedAsyncioTestCase):
                     return data
                 await asyncio.sleep(.01)
 
+    async def test_initial_prompt_recovers_without_reboot(self):
+        self.boot.clear()
+        await self.enable()
+        self.verify.side_effect = [service.android.StandbyPending("missing_tree"), None]
+        self.boot.set()
+        status = await self.status_until("ready")
+        self.assertEqual(self.prepare.await_count, 1)
+        self.assertEqual(status["standby"]["timings"]["licence_rechecks"], 1)
+        self.advance.assert_not_awaited()
+        self.sign.assert_not_awaited()
+
+    async def test_unexpected_focus_stops_standby(self):
+        self.boot.clear()
+        await self.enable()
+        self.verify.side_effect = service.android.FocusLost("permission_prompt")
+        self.boot.set()
+        status = await self.status_until("retrying")
+        self.assertEqual(status["standby"]["last_failure"]["reason"], "permission_prompt")
+        self.verify.assert_awaited_once()
+        self.advance.assert_not_awaited()
+        self.sign.assert_not_awaited()
+
     async def test_replenish_and_claim_twice(self):
         await self.enable()
         first = await self.status_until("ready")

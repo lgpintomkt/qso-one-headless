@@ -120,11 +120,68 @@ async def grant_microphone(notify):
             await notify("Android microphone permission unconfirmed")
 
 
+class StandbyPending(Problem):
+    """Fixed diagnostic codes only. No raw screen text."""
+
+
+def standby_step(xml):
+    try:
+        step = next_step(xml, inspect_licence=True)
+    except ET.ParseError:
+        raise StandbyPending("malformed_tree") from None
+    if step:
+        return step
+    if "<hierarchy" not in xml or "<node" not in xml:
+        raise StandbyPending("missing_tree")
+    if "EditText" in xml or 'password="true"' in xml or 'editable="true"' in xml:
+        raise Problem("Unexpected editable form")
+    if "Are you a licensed amateur radio operator?" in xml:
+        raise StandbyPending("licence_controls_unavailable")
+    raise StandbyPending("unrecognized_screen")
+
+
 async def verify_licence_prompt():
-    step = next_step(await form_xml(seconds=12), inspect_licence=True)
+    step = standby_step(await form_xml(seconds=12))
     if step != ("licence", None):
-        raise Problem("Expected licence prompt")
+        raise StandbyPending("welcome_visible" if step[0] == "get started" else "update_visible")
     await verify_focus()
+
+
+async def prepare_standby(notify, attempted):
+    # Fast snapshots can exhaust a fixed read count while Flutter is loading.
+    # Limit elapsed time instead. No operator decisions are made in standby.
+    deadline = a.get_running_loop().time() + 48
+    seen = set()
+    last = "missing_tree"
+    while a.get_running_loop().time() < deadline:
+        await a.sleep(.4)
+        try:
+            async with a.timeout_at(deadline):
+                step = standby_step(await form_xml(seconds=12))
+        except StandbyPending as exc:
+            last = str(exc)
+            continue
+        except (TimeoutError, OSError, a.IncompleteReadError):
+            last = "read_unavailable"
+            continue
+        name, point = step
+        if name == "licence":
+            return
+        action = {"get started": "welcome", "later": "update"}[name]
+        last = action + "_visible"
+        if action in seen or (attempted is not None and action in attempted):
+            continue
+        await verify_focus()
+        if a.get_running_loop().time() >= deadline:
+            break
+        seen.add(action)
+        if attempted is not None:
+            attempted.add(action)
+        await notify("Opening welcome screen" if action == "update" else "Waiting for licence prompt")
+        x, y = point
+        # Never retry an input, even if its acknowledgement is lost.
+        await shell(f"input tap {x} {y}", 3)
+    raise StandbyPending(last)
 
 
 async def prepare(notify, *, licensed=False, private=None, attempted=None, standby=False):
@@ -169,6 +226,8 @@ async def prepare(notify, *, licensed=False, private=None, attempted=None, stand
 
 async def advance_setup(notify, *, licensed, private, attempted, standby=False):
     await notify("Preparing your screen")
+    if standby:
+        return await prepare_standby(notify, attempted)
     guided = os.getenv("HEADLESS_SETUP") == "1"
     deadline = a.get_running_loop().time() + (48 if guided else 26)
     seen = set()
@@ -179,10 +238,7 @@ async def advance_setup(notify, *, licensed, private, attempted, standby=False):
                 break
             await a.sleep(.25 if guided else .6)
             xml = await form_xml(seconds=12 if guided else 6)
-            step = (next_step(xml, inspect_licence=True) if standby
-                    else next_step(xml, licensed, private))
-            if standby and step == ("licence", None):
-                return
+            step = next_step(xml, licensed, private)
             if not step or step[0] in seen:
                 from fast_reader import current
                 reader = current.get()

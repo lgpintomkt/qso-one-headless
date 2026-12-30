@@ -869,3 +869,17 @@ The optional Python finish_setup(on_step=...) callback receives step and
 duration_s. Durations include the wait and inspections since the previous
 step. The separate late_skip_tour entry measures just that request. The
 session timings include tour_checks and connect_rechecks when used.
+
+## Standby verification (0.8.2)
+
+Standby waits up to 48 seconds for the licence screen. A slow welcome
+screen can use that window even with the fast reader. Welcome and update
+actions are each attempted at most once. The initial confirmation allows
+up to five extra reads within 25 seconds on the same guest. The standby
+timings report licence_rechecks when used. Loss of focus during verification
+still stops preparation. Claiming a guest requires a fresh check and the
+operator's licence and diagnostics choices.
+
+For unclaimed guests, standby.last_failure includes timings, welcome_attempted
+and update_attempted. Screen and focus errors can include a fixed reason
+such as missing_tree, licence_controls_unavailable or permission_prompt.

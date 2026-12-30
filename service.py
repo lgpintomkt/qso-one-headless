@@ -17,7 +17,7 @@ import ptt
 import mic_test
 
 SOCKET = "/run/qso-one-headless/guest.sock"
-VERSION = "0.8.1"
+VERSION = "0.8.2"
 BOOT_SECONDS = int(os.getenv("HEADLESS_BOOT_SECONDS", "360"))
 if not 60 <= BOOT_SECONDS <= 900:
     raise ValueError("HEADLESS_BOOT_SECONDS must be between 60 and 900")
@@ -128,7 +128,18 @@ class Lease:
 
     async def wait_for_operator(self):
         await self.notify("Checking licence prompt")
-        await android.verify_licence_prompt()
+        # A first match may be followed by a transient or incomplete frame.
+        # Only reread on initial standby, never relax the user handoff check.
+        async with asyncio.timeout(25):
+            for attempt in range(6):
+                try:
+                    await android.verify_licence_prompt()
+                    break
+                except (android.StandbyPending, TimeoutError, OSError, asyncio.IncompleteReadError):
+                    if attempt == 5:
+                        raise
+                    self.timings["licence_rechecks"] = attempt + 1
+                    await asyncio.sleep(.5)
         self.mark("prompt_s")
         await self.notify("Waiting at licence prompt")
         self.prompt_available = True
@@ -206,6 +217,12 @@ class Lease:
             await transport.race(self.guest(), self.watchdog())
         except Exception as exc:
             self.failure = dict(stage=self.stage, error=type(exc).__name__)
+            if self.prewarmed and not self.claimed.is_set():
+                if isinstance(exc, (android.StandbyPending, android.FocusLost)):
+                    self.failure["reason"] = str(exc)
+                self.failure["timings"] = dict(self.timings)
+                self.failure["welcome_attempted"] = "welcome" in self.attempted_steps
+                self.failure["update_attempted"] = "update" in self.attempted_steps
             logging.warning("Station failed at %s (%s)", self.stage, type(exc).__name__)
             self.state = "failed"
         finally:

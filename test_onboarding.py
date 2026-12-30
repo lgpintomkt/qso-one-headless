@@ -125,3 +125,24 @@ class NeutralStandby(unittest.IsolatedAsyncioTestCase):
             await android.advance_setup(AsyncMock(), licensed=True, private=True, attempted=set())
             self.assertEqual([c.args[0] for c in shell.await_args_list if "input tap" in c.args[0]],
                              ["input tap 30 40"])
+
+    async def test_late_welcome_same_guest(self):
+        from test_discovery import Inspection
+        welcome = Inspection().page("QSO One", "Get Started").replace(
+            "</hierarchy>", '<node package="com.qsoone.qso_one" class="android.view.View" '
+            'content-desc="Amateur radio, reimagined."/></hierarchy>')
+        licence = Inspection().page("Are you a licensed amateur radio operator?", "Yes, I'm licensed", "No, not yet")
+        attempted = set()
+        with (patch("android.form_xml", side_effect=[""]*24+[welcome, welcome, licence]),
+              patch("android.a.sleep", new_callable=AsyncMock),
+              patch("android.verify_focus"), patch("android.shell") as shell):
+            await android.prepare_standby(AsyncMock(), attempted)
+            self.assertEqual(attempted, {"welcome"})
+            shell.assert_awaited_once_with("input tap 20 30", 3)
+
+    async def test_unknown_form_stops_standby(self):
+        with patch("android.form_xml", return_value='<hierarchy><node editable="true"/></hierarchy>'), patch(
+                "android.a.sleep", new_callable=AsyncMock), patch("android.shell") as shell:
+            with self.assertRaises(android.Problem):
+                await android.prepare_standby(AsyncMock(), set())
+            shell.assert_not_awaited()
