@@ -112,6 +112,59 @@ class Inspection(unittest.IsolatedAsyncioTestCase):
         disabled = self.page(title, skip).replace('enabled="true"', 'enabled="false"')
         self.assertFalse(discovery.snapshot(disabled)["actions"])
 
+    def test_skip_variants_require_unique_mic_action(self):
+        from test_mic_test import page
+        for label in ("Skip", "Skip for now", "Skip calibration", "Skip microphone test"):
+            self.assertEqual(page(label)["actions"], ["skip_mic_test"])
+            self.assertFalse(page(label, "Continue without a microphone")["actions"])
+            self.assertFalse(discovery.snapshot(self.page("Other", label))["actions"])
+        for label in ("Cancel", "Back", "Close", "Continue"):
+            self.assertFalse(page(label)["actions"])
+
+    async def test_skip_missing_ack_read_only_confirmation(self):
+        import fast_reader
+        from test_mic_test import page
+        mic = page("Continue without a microphone")
+        picker = discovery.snapshot(self.page(discovery.PICKER, "DMR"))
+        reader = fast_reader.Reader({})
+        attempted = set()
+        with patch("android.verify_focus"), patch("android.shell", side_effect=TimeoutError) as shell, patch(
+                "discovery.asyncio.sleep", new_callable=AsyncMock), patch(
+                "discovery.inspect_screen", side_effect=[mic, mic, picker, mic]):
+            async with fast_reader.bind(reader, "onboarding"):
+                result = await discovery.next_setup("dmr", attempted, skip_mic=True)
+                self.assertEqual(result["attempted"], "skip_mic_test")
+                self.assertEqual(reader.timings["mic_skip_phase"], "picker_verified")
+                self.assertTrue((await discovery.next_setup("dmr", attempted, skip_mic=True))["already_attempted"])
+            shell.assert_awaited_once()
+
+    async def test_skip_stalled_no_second_tap(self):
+        from test_mic_test import page
+        mic = page("Continue without a microphone")
+        attempted = set()
+        with patch("android.verify_focus"), patch("android.shell", side_effect=TimeoutError) as shell, patch(
+                "discovery.asyncio.sleep", new_callable=AsyncMock), patch(
+                "discovery.inspect_screen", return_value=mic):
+            with self.assertRaises(TimeoutError):
+                await discovery.next_setup("dmr", attempted, skip_mic=True)
+            await discovery.next_setup("dmr", attempted, skip_mic=True)
+            shell.assert_awaited_once()
+
+    async def test_skip_preinput_timeout_requires_same_target(self):
+        from test_mic_test import page
+        mic = page("Skip microphone test")
+        for changed in (True, False):
+            with patch("android.verify_focus", side_effect=[TimeoutError, None]), patch(
+                    "android.shell") as shell, patch("discovery.inspect_screen",
+                    return_value=page("Cancel") if changed else mic):
+                if changed:
+                    with self.assertRaises(android.Problem):
+                        await discovery.apply_step(mic, "skip_mic_test", set())
+                    shell.assert_not_awaited()
+                else:
+                    await discovery.apply_step(mic, "skip_mic_test", set())
+                    shell.assert_awaited_once()
+
     def test_combined_labels(self):
         xml = self.page(discovery.PICKER, "DMR&#10;Digital voice talkgroups", "EchoLink, private",
                         "AllStarLink Repeaters and nodes", "IAX Direct&#10;private", "M17")

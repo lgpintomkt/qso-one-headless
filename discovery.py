@@ -196,7 +196,7 @@ LABELS.update({PICKER, "update available", "later", "open download page", "get s
                "qso one", "are you a licensed amateur radio operator?", "yes, i'm licensed",
                "no, not yet", "diagnostics", "include my callsign and account", "privacy policy",
                "sign up", "sign in to your account", "forgot password?", "show password",
-               "finish", "start test", "test microphone", "start microphone test",
+               "finish", "skip for now", "skip microphone test", "skip calibration", "start test", "test microphone", "start microphone test",
                "let's set up your microphone", "try again", "continue without a microphone",
                "i'll register later", "choose a different network", "i'm registered",
                "hardware ptt button users", "keep screen on", "skip", "pular", "ignorar"})
@@ -307,9 +307,11 @@ def classify(controls):
         if len(buttons) == 1 and labels == {"finish"}:
             add("finish_mic_test", "finish")
             return "microphone_complete", actions
-        skip = "continue without a microphone"
+        skips = labels & {"continue without a microphone", "skip microphone test",
+                          "skip calibration", "skip for now", "skip"}
+        skip = next(iter(skips)) if len(skips) == 1 else None
         companions = {"try again", "continue", "start test", "test microphone", "start microphone test"}
-        if (skip in labels and len(buttons) == len(labels) <= 2 and labels - {skip} <= companions):
+        if (skip and len(buttons) == len(labels) <= 2 and labels - {skip} <= companions):
             add("skip_mic_test", skip)
         return "microphone_setup", actions
     if PICKER in titles:
@@ -397,7 +399,8 @@ async def next_setup(network, attempted, *, skip_mic=False):
             labels = [label(n) for n in report.get("controls", []) if n["class"] == "Button"]
             if action in report["actions"]:
                 phase = "skip_available"
-            elif "continue without a microphone" in labels:
+            elif any(x in labels for x in ("continue without a microphone", "skip", "skip for now",
+                                            "skip microphone test", "skip calibration")):
                 phase = "skip_unavailable"
             elif not labels:
                 phase = "no_buttons"
@@ -407,6 +410,16 @@ async def next_setup(network, attempted, *, skip_mic=False):
                 phase = "start_visible"
             else:
                 phase = "other_buttons"
+                for node in report.get("controls", []):
+                    if node["class"] != "Button":
+                        continue
+                    key = label(node)
+                    if key not in {"cancel", "try again", "finish", "back", "close", "next", "ok"}:
+                        key = "unmapped" if key else "unlabelled"
+                    if node.get("enabled") != "true" or node.get("clickable") != "true":
+                        key += "_inactive"
+                    tally = stats.setdefault("mic_other_controls", {})
+                    tally[key] = tally.get(key, 0) + 1
             counts = stats.setdefault("mic_skip_observations", {})
             counts[phase] = counts.get(phase, 0) + 1
     if action and action in report["actions"] and name not in attempted:
@@ -423,7 +436,51 @@ async def apply_step(result, action, attempted):
             or screen in attempted or result["screen"] != screen):
         return None
     x, y = android.target(actions[action])
+    if action == "skip_mic_test":
+        return await skip_microphone(screen, attempted, (x, y))
     await android.verify_focus()
     attempted.add(screen)
     await android.shell(f"input tap {x} {y}", 3)
     return {"attempted": action, "previous_screen": screen}
+
+async def skip_microphone(screen, attempted, point):
+    """Retry inspection only. A timeout after input never permits a second tap."""
+    reader = fast_reader.current.get()
+    stats = reader.timings if reader else {}
+    stats["mic_skip_phase"] = "checking_focus"
+    try:
+        await android.verify_focus()
+    except TimeoutError:
+        stats["mic_skip_phase"] = "rechecking_target"
+        fresh = await inspect_screen()
+        name, actions = classify(fresh["controls"])
+        if (fresh["application"] != "qso_one" or fresh["screen"] != screen or name != screen
+                or "skip_mic_test" not in actions or android.target(actions["skip_mic_test"]) != point):
+            stats["mic_skip_phase"] = "target_changed"
+            raise android.Problem("Microphone skip changed")
+        await android.verify_focus()
+    x, y = point
+    attempted.add(screen)
+    stats["mic_skip_phase"] = "sending_tap"
+    try:
+        await android.shell(f"input tap {x} {y}", 3)
+    except (TimeoutError, OSError, asyncio.IncompleteReadError):
+        stats["mic_skip_phase"] = "checking_picker"
+        async with asyncio.timeout(8):
+            for _ in range(4):
+                await asyncio.sleep(.35)
+                try:
+                    fresh = await inspect_screen()
+                except MissingHierarchy:
+                    continue
+                if fresh["application"] != "qso_one":
+                    break
+                if fresh["screen"] == "initial_network_picker":
+                    stats["mic_skip_phase"] = "picker_verified"
+                    return {"attempted": "skip_mic_test", "previous_screen": screen}
+                if fresh["screen"] not in (screen, "unknown"):
+                    break
+        stats["mic_skip_phase"] = "unconfirmed"
+        raise TimeoutError("Microphone skip unconfirmed") from None
+    stats["mic_skip_phase"] = "tap_acknowledged"
+    return {"attempted": "skip_mic_test", "previous_screen": screen}

@@ -933,3 +933,18 @@ standby_screens counts fixed screen categories in standby timings. If the
 deadline interrupts the last read, last_failure.reason retains the last
 observed screen category when possible. standby_reader_refresh indicates
 that the manager closed the previous reader for a fresh observation.
+
+## Microphone skip confirmation (0.8.7)
+
+With explicit skip enabled, the microphone wizard accepts a single
+unambiguous skip button, including Skip, Skip for now, Skip microphone
+test or Skip calibration. Cancel and Back are never treated as skip.
+
+If the final focus check times out, the API reads the wizard again and
+requires the same target and a successful focus check before sending input.
+If the tap acknowledgement is lost, the API only observes the foreground
+for the initial network picker. The action stays consumed even on failure.
+
+The reader summary includes mic_skip_phase and, when available,
+mic_other_controls. The latter counts fixed control categories without
+exporting arbitrary button labels.
