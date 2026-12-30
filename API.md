@@ -948,3 +948,19 @@ for the initial network picker. The action stays consumed even on failure.
 The reader summary includes mic_skip_phase and, when available,
 mic_other_controls. The latter counts fixed control categories without
 exporting arbitrary button labels.
+
+## Optional microphone skip timing experiment (0.8.8)
+
+Ordinary quick sessions still wait for an explicit skip. With guest
+microphone support enabled, a client may instead opt into this experiment
+on POST /v1/sessions/{id}/onboarding.
+
+    {"next":"dmr","skip_mic":true,"start_mic":true}
+
+If Skip is already available, it takes priority. If the only button in the
+verified microphone wizard is Start, the API presses it once. QSO One can
+then listen to the guest microphone. The quick client sends no audio or
+calibration clip and never keys PTT. Continue the same onboarding requests
+to check for an explicit skip. The client reports start_to_skip_s from
+Start acknowledgement to Skip acknowledgement. It stops if Skip never
+appears. Use the existing ready_to_connected_s to compare total latency.

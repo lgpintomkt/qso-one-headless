@@ -123,13 +123,14 @@ async def report_reader(session, emit):
             emit("Reader summary", timings=status.get("timings", {}))
 
 
-async def exercise(base, token, *, login, licensed, private, recording, group=268401, emit=report, input_reader=None, skip_mic=False):
+async def exercise(base, token, *, login, licensed, private, recording, group=268401, emit=report, input_reader=None, skip_mic=False, start_mic=False):
     """The caller supplies a mutable buffer and grants exclusive use of it."""
     require(isinstance(recording, bytearray), "Expected a mutable recording")
     try:
         require(licensed is True and type(private) is bool, "Explicit account choices required")
         require(type(group) is int and 1 <= group <= 16777215, "Invalid group")
         require(type(skip_mic) is bool and not (skip_mic and recording), "Conflicting microphone choices")
+        require(type(start_mic) is bool and (not start_mic or skip_mic), "Start experiment requires skip")
         if input_reader is None and not skip_mic:
             check_clip(recording)
         caps = await overview(base, token)
@@ -153,7 +154,9 @@ async def exercise(base, token, *, login, licensed, private, recording, group=26
                 emit("Submitting login")
                 await session.login(login)
                 del login
-                if skip_mic:
+                if start_mic:
+                    emit("Testing guest Start then skip, no client recording")
+                elif skip_mic:
                     emit("Skipping calibration, no recording requested")
                 else:
                     recording = await asyncio.to_thread(read_clip)
@@ -171,7 +174,7 @@ async def exercise(base, token, *, login, licensed, private, recording, group=26
             emit("Station ready, running onboarding")
             try:
                 setup = await session.finish_setup(
-                    recording=None if skip_mic else recording, skip_mic=skip_mic, fast=True,
+                    recording=None if skip_mic else recording, skip_mic=skip_mic, fast=True, start_mic=start_mic,
                     on_step=lambda **step: emit("Onboarding step", **step),
                     on_mic=lambda result: emit("Calibration", **result))
             except ClientResponseError as error:
@@ -278,7 +281,8 @@ if __name__ == "__main__":
                 sys.exit(0)
             asyncio.run(exercise(base, token, login=None, recording=bytearray(), licensed=True,
                                  private=os.environ["HEADLESS_PRIVATE"] == "1", input_reader=read_input,
-                                 skip_mic=sys.argv[1:] == ["--quick"]))
+                                 skip_mic=sys.argv[1:] == ["--quick"],
+                                 start_mic=sys.argv[1:] == ["--quick"] and os.getenv("QSO_START_MIC") == "1"))
         else:
             require(not sys.argv[1:], "Invalid mode")
             config = json.loads(sys.stdin.buffer.readline(2048))

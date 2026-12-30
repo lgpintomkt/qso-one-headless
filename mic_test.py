@@ -48,7 +48,7 @@ def mode(report):
         return "testing", None
     if sorted(s or "" for s in labels) == ["continue without a microphone", "try again"]:
         return "retry", buttons[labels.index("try again")]
-    start = [n for n in buttons if discovery.label(n) in ("start test", "test microphone", "start microphone test")]
+    start = [n for n in buttons if discovery.label(n) in ("start", "start test", "test microphone", "start microphone test")]
     if len(start) == 1 and set(labels) <= {discovery.label(start[0]), "continue without a microphone"}:
         return "start", start[0]
     if not labels or labels == ["continue without a microphone"]:
@@ -105,7 +105,7 @@ async def initial_mode(progress):
 async def play(lease, clip):
     voice = lease.voice
     progress = lease.mic_progress = {"phase": "checking", "frames": 0}
-    if "mic_playback" in lease.attempted_steps:
+    if lease.attempted_steps.intersection({"mic_playback", "start_mic_test"}):
         raise web.HTTPConflict(text="Test already attempted")
     state, button = await initial_mode(progress)
     if state == "advanced":

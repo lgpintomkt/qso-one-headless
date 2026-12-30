@@ -196,6 +196,49 @@ class StationTest(unittest.IsolatedAsyncioTestCase):
         await self.lifecycle_case(deferred=True, standby=True, quick=True)
         self.assertEqual((await self.client.delete("/v1/standby", headers=AUTH)).status, 204)
 
+    async def test_start_then_skip_experiment(self):
+        from aiohttp import ClientSession
+        from client import Session
+        from test_mic_test import page
+        await self.create()
+        await self.wait()
+        steps = []
+        pages = [page("Start"), page("Start"), page(),
+                 page("Try again", "Continue without a microphone"),
+                 dict(screen="dmr_directory", application="qso_one", actions=[])]
+        with patch.dict("os.environ", HEADLESS_MICROPHONE="1"), patch(
+                "android.verify_focus"), patch("android.shell") as shell, patch(
+                "discovery.inspect_screen", side_effect=pages), patch("mic_test.play") as play:
+            async with ClientSession(headers=AUTH, raise_for_status=True) as http:
+                client = Session(http, str(self.client.make_url(self.path)))
+                async with asyncio.TaskGroup() as group:
+                    pulse = group.create_task(client.renew(.25))
+                    try:
+                        result = await client.finish_setup(fast=True, skip_mic=True, start_mic=True,
+                                                           on_step=lambda **kw: steps.append(kw))
+                    finally:
+                        pulse.cancel()
+            self.assertEqual(result["attempted"], ["start_mic_test", "skip_mic_test"])
+            self.assertEqual([x.args[0] for x in shell.await_args_list], ["input tap 20 30", "input tap 20 130"])
+            self.assertGreater(next(x for x in steps if x["step"] == "skip_mic_test")["start_to_skip_s"], 0)
+            play.assert_not_awaited()
+
+    async def test_start_requires_opt_in_and_explicit_skip(self):
+        from test_mic_test import page
+        await self.create()
+        await self.wait()
+        with patch("android.verify_focus"), patch("android.shell") as shell, patch(
+                "discovery.inspect_screen", return_value=page("Start")):
+            for body, expected in [({"skip_mic": True}, 200), ({"start_mic": True}, 400),
+                                   ({"skip_mic": False, "start_mic": True}, 400),
+                                   ({"skip_mic": True, "start_mic": 1}, 400),
+                                   ({"skip_mic": True, "start_mic": True}, 403)]:
+                with patch.dict("os.environ", HEADLESS_MICROPHONE="0"):
+                    response = await self.client.post(self.path+"/onboarding", headers=AUTH,
+                                                      json=dict(body, next="dmr"))
+                    self.assertEqual(response.status, expected)
+            shell.assert_not_awaited()
+
     async def test_fast_skip_requires_opt_in_and_taps_once(self):
         from test_mic_test import page
         await self.create()

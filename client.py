@@ -46,7 +46,7 @@ class Session:
                                   timeout=155, allow_redirects=False) as response:
             return await response.json()
 
-    async def finish_setup(self, network="dmr", *, recording=None, skip_mic=False, on_mic=None, fast=False, on_step=None):
+    async def finish_setup(self, network="dmr", *, recording=None, skip_mic=False, on_mic=None, fast=False, on_step=None, start_mic=False):
         """Drive only the known setup pages. Return at any operator decision."""
         if network not in ("dmr", "echolink"):
             raise ValueError("Unsupported initial network")
@@ -57,18 +57,28 @@ class Session:
                  "hardware_ptt_tip": "continue_ptt_tip", "screen_tour": "skip_tour"}
         if type(skip_mic) is not bool or (skip_mic and recording is not None):
             raise ValueError("Choose either calibration or microphone skip")
+        if type(start_mic) is not bool or (start_mic and not (fast and skip_mic)):
+            raise ValueError("Start experiment requires fast microphone skip")
         options = {"next": network}
+        if start_mic:
+            options["start_mic"] = True
         if skip_mic:
             options["skip_mic"] = True
         sent = []
         clock = asyncio.get_running_loop().time
         previous = clock()
+        mic_started = None
 
         def mark(step):
-            nonlocal previous
+            nonlocal previous, mic_started
             now = clock()
             if on_step:
-                on_step(step=step, duration_s=round(now - previous, 3))
+                extra = {}
+                if step == "start_mic_test":
+                    mic_started = now
+                if step == "skip_mic_test" and mic_started is not None:
+                    extra["start_to_skip_s"] = round(now - mic_started, 3)
+                on_step(step=step, duration_s=round(now - previous, 3), **extra)
             previous = now
 
         transition = None

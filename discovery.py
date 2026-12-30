@@ -196,7 +196,7 @@ LABELS.update({PICKER, "update available", "later", "open download page", "get s
                "qso one", "are you a licensed amateur radio operator?", "yes, i'm licensed",
                "no, not yet", "diagnostics", "include my callsign and account", "privacy policy",
                "sign up", "sign in to your account", "forgot password?", "show password",
-               "finish", "skip for now", "skip microphone test", "skip calibration", "start test", "test microphone", "start microphone test",
+               "finish", "skip for now", "skip microphone test", "skip calibration", "start", "start test", "test microphone", "start microphone test",
                "let's set up your microphone", "try again", "continue without a microphone",
                "i'll register later", "choose a different network", "i'm registered",
                "hardware ptt button users", "keep screen on", "skip", "pular", "ignorar"})
@@ -310,7 +310,7 @@ def classify(controls):
         skips = labels & {"continue without a microphone", "skip microphone test",
                           "skip calibration", "skip for now", "skip"}
         skip = next(iter(skips)) if len(skips) == 1 else None
-        companions = {"try again", "continue", "start test", "test microphone", "start microphone test"}
+        companions = {"try again", "continue", "start", "start test", "test microphone", "start microphone test"}
         if (skip and len(buttons) == len(labels) <= 2 and labels - {skip} <= companions):
             add("skip_mic_test", skip)
         return "microphone_setup", actions
@@ -348,7 +348,7 @@ def picker_status(report, network):
     return "ready"
 
 
-async def next_setup(network, attempted, *, skip_mic=False):
+async def next_setup(network, attempted, *, skip_mic=False, start_mic=False):
     """One guarded action. Allow the first directory to reveal a delayed tour."""
     report = await inspect_screen()
     reader = fast_reader.current.get()
@@ -406,7 +406,7 @@ async def next_setup(network, attempted, *, skip_mic=False):
                 phase = "no_buttons"
             elif "continue" in labels:
                 phase = "continue_only"
-            elif any(x in labels for x in ("start test", "start microphone test", "test microphone")):
+            elif any(x in labels for x in ("start", "start test", "start microphone test", "test microphone")):
                 phase = "start_visible"
             else:
                 phase = "other_buttons"
@@ -422,6 +422,22 @@ async def next_setup(network, attempted, *, skip_mic=False):
                     tally[key] = tally.get(key, 0) + 1
             counts = stats.setdefault("mic_skip_observations", {})
             counts[phase] = counts.get(phase, 0) + 1
+        # Start and Skip share the same screen but have separate one-shot guards.
+        if (start_mic and report["application"] == "qso_one" and not report["actions"]
+                and not attempted.intersection({"start_mic_test", "mic_playback", name})):
+            controls = report.get("controls", [])
+            buttons = [n for n in controls if n["class"] == "Button"]
+            if (len(buttons) == 1 and label(buttons[0]) == "start"
+                    and classify(controls)[0] == name):
+                try:
+                    x, y = android.target(buttons[0])
+                except android.Problem:
+                    pass
+                else:
+                    await android.verify_focus()
+                    attempted.add("start_mic_test")
+                    await android.shell(f"input tap {x} {y}", 3)
+                    return {"attempted": "start_mic_test", "previous_screen": name}
     if action and action in report["actions"] and name not in attempted:
         result = await apply_step(report, action, attempted)
         if result:
