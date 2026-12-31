@@ -11,6 +11,22 @@ from check_station import overview, require, CheckFailure
 from client import station
 
 
+class RadioFailure(CheckFailure):
+    """Stable gateway reason, without Android text or account information."""
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+def check_directory(state, group):
+    if state.get("screen") != "dmr_directory":
+        raise RadioFailure("DIRECTORY_UNAVAILABLE", "Expected a BrandMeister directory")
+    if state.get("provider_status") != "on":
+        raise RadioFailure("NETWORK_UNAVAILABLE", "Provider is not online")
+    if state.get("call_type") != "group" or group not in state.get("connectable_talkgroups", ()):
+        raise RadioFailure("DESTINATION_UNAVAILABLE", "Expected a visible, connectable BrandMeister group")
+
+
 async def observe(session):
     for attempt in range(3):
         try:
@@ -155,14 +171,16 @@ async def exercise(base, token, *, login, licensed, private, recording, group=26
         if input_reader is None and not skip_mic:
             check_clip(recording)
         caps = await overview(base, token)
-        require(not caps["busy"] and caps["bridge_online"] and caps["manager_socket"],
-                "Station unavailable")
+        if caps["busy"]:
+            raise RadioFailure("STATION_BUSY", "Station unavailable")
+        if not (caps["bridge_online"] and caps["manager_socket"]):
+            raise RadioFailure("STATION_OFFLINE", "Station unavailable")
         require(all(caps.get(key) for key in ("experimental_dmr", "experimental_ptt", "microphone_test")),
                 "Missing station capabilities")
         emit("Starting display-off session", version=caps["version"])
         if on_connected is not None:
-            require(caps.get("api_version") == "v1" and caps["standby"]["state"] == "ready",
-                    "Warm standby required")
+            if caps.get("api_version") != "v1" or caps["standby"]["state"] != "ready":
+                raise RadioFailure("STATION_NOT_READY", "Warm standby required")
             require(credentials is not None and input_reader is None, "Deferred credentials required")
             options = dict(defer_login=True, require_standby=True)
         else:
@@ -221,6 +239,8 @@ async def exercise(base, token, *, login, licensed, private, recording, group=26
             finally:
                 recording[:] = bytes(len(recording))
             emit("Setup observation", **setup)
+            if setup["screen"] == "network_registration":
+                raise RadioFailure("NETWORK_SETUP_REQUIRED", "Network registration needs operator attention")
             require(setup["screen"] in ("dmr_directory", "unknown", "network_directory"),
                     "Onboarding stopped before the directory")
             tour_attempted = "skip_tour" in setup["attempted"]
@@ -241,9 +261,7 @@ async def exercise(base, token, *, login, licensed, private, recording, group=26
                         "Unexpected radio state")
                 await asyncio.sleep(1)
             require(state["screen"] != "screen_tour", "Tour still visible before connect")
-            require(state["screen"] == "dmr_directory" and state["provider_status"] == "on"
-                    and state["call_type"] == "group" and group in state["connectable_talkgroups"],
-                    "Expected a visible, connectable BrandMeister group")
+            check_directory(state, group)
             emit("Connecting", group=group)
             result = await session.connect_dmr(group)
             require(connected(result, group), "Unexpected connection response")

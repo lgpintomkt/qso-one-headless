@@ -142,3 +142,18 @@ RX loss, and normal hangup. Verify fresh standby after each release.
 Check connect_moves, connect_settled, connect_rechecks, legacy_reads and
 ready_to_connected_s. The receive-only launcher checks PTT readiness and
 cancels it. It cannot certify live transmission or operator release.
+
+## Telephone gateway discovery
+
+Read the authenticated v1 capabilities response before offering IVR routes.
+The optional `radio_routes` array lists automated routes, independent of the
+streamed interface. An absent or empty array advertises no telephone routes.
+The first route is DMR / BrandMeister / visible_group. Check its `ptt` flag,
+station readiness and the operator's current directory separately.
+
+Rebuild the SDK for `qso_headless.RadioFailure.code`. Known reasons include
+STATION_BUSY, STATION_OFFLINE, STATION_NOT_READY, DIRECTORY_UNAVAILABLE,
+NETWORK_SETUP_REQUIRED, NETWORK_UNAVAILABLE and DESTINATION_UNAVAILABLE.
+A registration screen requiring intervention is distinct from an offline
+provider. A missing visible row does not establish that a group does not exist.
+Other failures should play a generic error and release the lease without replay.

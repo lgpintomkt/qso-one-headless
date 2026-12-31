@@ -13,6 +13,13 @@ AUTH = {"Authorization": "Bearer " + TOKEN}
 
 
 class StationTest(unittest.IsolatedAsyncioTestCase):
+    async def test_automated_radio_routes(self):
+        for flag in ("0", "1"):
+            with patch.dict("os.environ", HEADLESS_PTT=flag):
+                response = await self.client.get("/v1/capabilities", headers=AUTH)
+                self.assertEqual((await response.json())["radio_routes"], [
+                    dict(network="dmr", provider="brandmeister", destination="visible_group", ptt=flag == "1")])
+
     async def test_setup_only(self):
         import lifecycle
         records = []

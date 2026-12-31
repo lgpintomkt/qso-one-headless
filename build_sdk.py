@@ -24,7 +24,7 @@ dependencies = ["aiohttp>=3.12,<4"]
 packages = ["qso_headless"]
 """)
         out.writestr("qso_headless/__init__.py",
-                     "from .hamnet_dmr import DMRCall, serve_dmr, standby\n")
+                     "from .lifecycle import RadioFailure\nfrom .hamnet_dmr import DMRCall, serve_dmr, standby\n")
         for module in ("client", "check_station", "lifecycle", "hamnet_dmr"):
             src = (ROOT / (module + ".py")).read_text()
             src = re.sub(r"^from (client|check_station|lifecycle) import ", r"from .\1 import ", src, flags=re.M)

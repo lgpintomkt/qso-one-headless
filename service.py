@@ -336,6 +336,9 @@ class Station:
             manager_socket=Path(self.socket).is_socket(),
             modes=["ephemeral"], channels=["control", "media", "events", "audio"] + (["ptt"] if ptt_enabled else []),
             bridge_online=self.worker.online(), display_profiles=["png", *bridge.PROFILES],
+            # Automated destinations only. No account or guest state is inferred.
+            radio_routes=([dict(network="dmr", provider="brandmeister", destination="visible_group",
+                                ptt=ptt_enabled)] if self.dmr else []),
             audio_formats=bridge.FORMATS,
             automation=["defer_login", "next_setup", "onboarding", "login_form", "screen_state", "screen_inspection"],
             microphone_test=mic_test.enabled(), experimental_ptt=ptt_enabled, experimental_dmr=self.dmr, max_sessions=1))

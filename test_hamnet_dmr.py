@@ -59,3 +59,18 @@ class GatewayFailureTests(unittest.IsolatedAsyncioTestCase):
             await lifecycle.receive(ws, sample, queue)
         self.assertEqual(sample["rx_dropped"], 5)
         self.assertEqual([queue.get_nowait()[0] for _ in range(5)], list(range(5, 10)))
+
+class DirectoryTests(unittest.TestCase):
+    def test_gateway_reasons(self):
+        good = dict(screen="dmr_directory", provider_status="on",
+                    call_type="group", connectable_talkgroups=[9])
+        lifecycle.check_directory(good, 9)
+        for change, reason in [
+            (dict(screen="unknown"), "DIRECTORY_UNAVAILABLE"),
+            (dict(provider_status="off"), "NETWORK_UNAVAILABLE"),
+            (dict(call_type="private"), "DESTINATION_UNAVAILABLE"),
+            (dict(connectable_talkgroups=[]), "DESTINATION_UNAVAILABLE"),
+        ]:
+            with self.assertRaises(lifecycle.RadioFailure) as error:
+                lifecycle.check_directory(good | change, 9)
+            self.assertEqual(error.exception.code, reason)
