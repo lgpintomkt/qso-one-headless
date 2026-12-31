@@ -223,8 +223,13 @@ async def select(network, trace=None):
         view = await snapshot()
         saw_picker |= view.state in ("picker", "scroll")
         if retry_view is not None:
-            if view != retry_view:
-                retry_view = None  # Any transition permanently cancels recovery.
+            if view.state != "switch" or view.network != retry_view.network or not view.point:
+                retry_view = None
+            elif view.point != retry_view.point:
+                # The directory can reflow as entries arrive. Discard the old
+                # point and count stability only at the newly verified selector.
+                retry_view = view
+                unchanged = 1
             else:
                 unchanged += 1
         if trace is not None:

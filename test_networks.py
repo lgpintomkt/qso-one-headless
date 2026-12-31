@@ -184,6 +184,40 @@ class Networks(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([e["state"] for e in trace if "tap" in e], ["switch", "switch", "picker"])
         self.assertEqual(self.shell.await_count, 3)
 
+    async def test_allstarlink_reflow_before_ysf(self):
+        def asl(y):
+            return directory("allstarlink").replace(
+                "[28,246][140,291]", f"[28,{y-22}][128,{y+23}]")
+        menu = test_discovery.Inspection().menu("Networks", ["AllStarLink", "YSF"])
+        self.shell.return_value = ""
+        for fast in (True, False):
+            with self.subTest(fast=fast), patch("network_radio.fast_reader.current") as context:
+                reader = MagicMock(disabled=False)
+                reader.open_networks = AsyncMock(return_value="accepted")
+                context.get.return_value = reader if fast else None
+                self.shell.reset_mock()
+                self.dump.side_effect = ([asl(459)]*2 + [asl(310)]*4 + [menu]*2
+                                         + [directory("ysf")]*2)
+                trace = []
+                result = await api.select("ysf", trace)
+                self.assertEqual(result["network"], "ysf")
+                points = [e["switch_point"] for e in trace if e["state"] == "switch" and "tap" in e]
+                self.assertEqual(points, [(78, 459), (78, 310)])
+                if fast:
+                    reader.open_networks.assert_awaited_once()
+                    self.assertEqual(self.shell.await_count, 2)
+                else:
+                    self.assertEqual(self.shell.await_args_list[1].args[0], "input tap 78 310")
+
+    async def test_continuously_moving_selector_never_reopens(self):
+        first = directory("allstarlink")
+        shifted = first.replace("[28,246][140,291]", "[28,288][128,333]")
+        self.shell.return_value = ""
+        self.dump.side_effect = [first]*2 + [shifted, first]*8
+        with self.assertRaisesRegex(radio.Rejected, "network_picker_not_observed"):
+            await api.select("ysf")
+        self.shell.assert_awaited_once()
+
     async def test_bounded_menu_recovery(self):
         echo = directory("echolink")
         menu = test_discovery.Inspection().menu("Networks", ["DMR", "EchoLink"])
