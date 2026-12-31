@@ -44,12 +44,27 @@ async def verify(call, report, stage):
         report["ptt_cancelled"] = True
 
 
-async def run(targets, private, login, via_dmr=False):
+async def run(targets, private, login, via_dmr=False, switch=False):
     token = os.environ["HEADLESS_TOKEN"]
     async def credentials():
         return list(login)
 
     results = []
+    if switch:
+        sequence = ["dmr"] + [n for n in targets if n != "dmr"] + ["dmr"]
+        targets = {"dmr": None}
+        visited = []
+
+        async def advance(current):
+            if current != sequence[len(visited)]:
+                raise RadioFailure("WRONG_NETWORK", "Unexpected directory")
+            visited.append(current)
+            print(json.dumps(dict(directory=current, same_session=True)), flush=True)
+            if len(visited) < len(sequence):
+                result["pending"] = sequence[len(visited)]
+                return result["pending"], None
+            result.pop("pending", None)
+
     for network, dest in targets.items():
         started = time.monotonic()
         result = dict(network=network, scope="call" if dest else "directory", passed=False)
@@ -78,11 +93,13 @@ async def run(targets, private, login, via_dmr=False):
                     if status["standby"]["state"] == "ready" and status["bridge_online"]:
                         break
                     await asyncio.sleep(2)
-            async with asyncio.timeout(360):
+            if switch:
+                result.update(scope="switch", visited=visited, planned=sequence, pending="dmr")
+            async with asyncio.timeout(360 + (100 * len(sequence) if switch else 0)):
                 await serve_network(BASE, token, network=network, destination=dest,
                                     private=private, licensed=True, credentials=credentials,
                                     handler=handler if dest else None, progress=stage,
-                                    diagnostics=result, via_dmr=via_dmr)
+                                    diagnostics=result, via_dmr=via_dmr, next_route=advance if switch else None)
             stage("release")
             if (await overview(BASE, token))["busy"]:
                 raise RadioFailure("RELEASE_UNCONFIRMED", "release")
@@ -106,7 +123,12 @@ def main():
     parser.add_argument("--network", choices=KINDS, action="append")
     parser.add_argument("--directories", action="store_true")
     parser.add_argument("--via-dmr", action="store_true", help="Onboard via DMR, then switch in Networks")
+    parser.add_argument("--switch", action="store_true", help="Verify directories in one session, starting and ending at DMR")
     args = parser.parse_args()
+    if args.switch:
+        args.directories = True
+        if args.network and set(args.network) == {"dmr"}:
+            parser.error("Choose at least one other network")
     targets = dict.fromkeys(args.network or MAIN)
     if not args.directories:
         print("These calls join real destinations. Choose authorized visible entries only.")
@@ -117,7 +139,7 @@ def main():
                     break
                 except ValueError:
                     print("Invalid destination")
-    print("Selected sessions:", ", ".join(targets))
+    print("Single session from DMR and back via" if args.switch else "Selected sessions:", ", ".join(targets))
     if input("Licensed operator authorizing these sessions? [y/N] ").lower() != "y":
         return 2
     choice = input("Exclude account and callsign from diagnostics? [y/n] ").lower()
@@ -125,7 +147,7 @@ def main():
         return 2
     login = [input("QSO One email: ").strip(), getpass("Password: ")]
     try:
-        return asyncio.run(run(targets, choice == "y", login, args.via_dmr))
+        return asyncio.run(run(targets, choice == "y", login, args.via_dmr, args.switch))
     finally:
         login.clear()
 

@@ -38,7 +38,7 @@ class NetworkCall:
 
     @property
     def group(self):
-        return self.route.destination
+        return int(self.route.destination) if self.route.network == "dmr" else self.route.destination
 
     async def receive(self):
         return await self.queue.get()
@@ -51,7 +51,7 @@ class NetworkCall:
 
 
 async def serve_network(base, token, *, network, destination, credentials, licensed,
-                        private, handler, progress=None, diagnostics=None, via_dmr=False):
+                        private, handler, progress=None, diagnostics=None, via_dmr=False, next_route=None):
     """None destination + None handler only verifies the directory. No automatic retry."""
     if network not in KINDS or licensed is not True or type(private) is not bool:
         raise ValueError("Check network and operator choices")
@@ -75,6 +75,7 @@ async def serve_network(base, token, *, network, destination, credentials, licen
             while not status["audio_ready"]:
                 await asyncio.sleep(.5)
                 status = await session.status()
+        sid = session.url.rsplit("/", 1)[-1] if next_route else None
         try:
             emit("onboarding")
             def record(**step):
@@ -92,16 +93,6 @@ async def serve_network(base, token, *, network, destination, credentials, licen
                 raise RadioFailure("NETWORK_SETUP_REQUIRED", "Complete network setup")
             if setup["screen"] not in ("unknown", "dmr_directory", "network_directory"):
                 raise RadioFailure("SETUP_INCOMPLETE", "Directory unavailable")
-            emit("select")
-            try:
-                selected = await request(session, "select", network)
-            except RadioFailure as exc:
-                if exc.code != "OVERLAY" or "skip_tour" in setup.get("attempted", ()):
-                    raise
-                await session.dismiss_tour()
-                selected = await request(session, "select", network)
-            if selected != {"network": network, "connection": "disconnected"}:
-                raise RadioFailure("NETWORK_UNVERIFIED", "Unexpected directory")
         finally:
             if diagnostics is not None:
                 try:
@@ -112,39 +103,77 @@ async def serve_network(base, token, *, network, destination, credentials, licen
                             diagnostics[key] = timings[key]
                 except Exception:
                     diagnostics["trace_unavailable"] = True
-        if not route:
-            return
-        emit("connect")
-        result = await request(session, "connect", network, destination)
-        reader = None
         async with AsyncExitStack() as stack:
+            reader = None
             try:
-                audio = await stack.enter_async_context(session.channel("audio"))
-                if result != {**route.payload(), "connection": "connected"}:
-                    raise RadioFailure("CALL_UNVERIFIED", "Unexpected call")
-                if await audio.receive_str(timeout=55) != "ready":
-                    raise RadioFailure("AUDIO_UNAVAILABLE", "Audio unavailable")
-                queue = asyncio.Queue(maxsize=5)
-                reader = asyncio.create_task(receive(audio, {"packets": 0, "nonzero": False}, queue))
-                call = NetworkCall(route, session, queue)
-                await call.state()
-                user = asyncio.create_task(handler(call))
-                try:
-                    done, _ = await asyncio.wait((reader, user), return_when=asyncio.FIRST_COMPLETED)
-                    if reader in done:
-                        reader.result()
-                        raise RadioFailure("AUDIO_UNAVAILABLE", "Audio ended")
-                    user.result()
-                finally:
-                    user.cancel()
-                    await asyncio.gather(user, return_exceptions=True)
+                while True:
+                    emit("select")
+                    try:
+                        selected = await request(session, "select", network)
+                    except RadioFailure as exc:
+                        if exc.code != "OVERLAY" or "skip_tour" in setup.get("attempted", ()):
+                            raise
+                        await session.dismiss_tour()
+                        selected = await request(session, "select", network)
+                    finally:
+                        if diagnostics is not None:
+                            try:
+                                diagnostics["network_trace"] = (await session.status())["timings"]["network_trace"]
+                            except Exception:
+                                pass
+                    if selected != {"network": network, "connection": "disconnected"}:
+                        raise RadioFailure("NETWORK_UNVERIFIED", "Unexpected directory")
+                    if next_route and (await session.status()).get("id") != sid:
+                        raise RadioFailure("SESSION_CHANGED", "Station lease changed")
+                    if route:
+                        emit("connect")
+                        result = await request(session, "connect", network, destination)
+                        try:
+                            if result != {**route.payload(), "connection": "connected"}:
+                                raise RadioFailure("CALL_UNVERIFIED", "Unexpected call")
+                            if reader is None:
+                                audio = await stack.enter_async_context(session.channel("audio"))
+                                if await audio.receive_str(timeout=55) != "ready":
+                                    raise RadioFailure("AUDIO_UNAVAILABLE", "Audio unavailable")
+                                queue = asyncio.Queue(maxsize=5)
+                                reader = asyncio.create_task(receive(audio, {"packets": 0, "nonzero": False}, queue))
+                            call = NetworkCall(route, session, queue)
+                            await call.state()
+                            while not queue.empty():
+                                queue.get_nowait()
+                            await guarded(handler(call), reader)
+                        finally:
+                            emit("hangup")
+                            end = await request(session, "hangup", network, destination)
+                            if end != {**route.payload(), "connection": "disconnected"}:
+                                raise RadioFailure("UNCONFIRMED", "Hangup unconfirmed")
+                    if not next_route:
+                        return
+                    choice = await guarded(next_route(network), reader)
+                    if choice is None:
+                        return
+                    network, destination = choice
+                    if (destination is None) != (handler is None) or not any(
+                            r["network"] == network and (handler is None or r["ptt"])
+                            for r in caps["radio_routes"]):
+                        raise RadioFailure("UNSUPPORTED_OPERATION", "Unavailable route")
+                    route = Route(network, destination) if handler else None
             finally:
-                try:
-                    emit("hangup")
-                    end = await request(session, "hangup", network, destination)
-                    if end.get("connection") != "disconnected":
-                        raise RadioFailure("UNCONFIRMED", "Hangup unconfirmed")
-                finally:
-                    if reader:
-                        reader.cancel()
-                        await asyncio.gather(reader, return_exceptions=True)
+                if reader:
+                    reader.cancel()
+                    await asyncio.gather(reader, return_exceptions=True)
+
+
+async def guarded(action, reader):
+    if reader is None:
+        return await action
+    task = asyncio.create_task(action)
+    try:
+        done, _ = await asyncio.wait((reader, task), return_when=asyncio.FIRST_COMPLETED)
+        if reader in done:
+            reader.result()
+            raise RadioFailure("AUDIO_UNAVAILABLE", "Audio ended")
+        return task.result()
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)

@@ -59,3 +59,16 @@ unattempted networks NOT_RUN. Any incomplete matrix exits nonzero.
 
 The launcher tears down its staging containers on exit. Verify cleanup
 before manually restarting production. Share only the final JSON results.
+
+## Switch networks without restarting
+
+Run `WINDOW_READY=yes bash test-networks.sh --switch --network echolink`
+for DMR to EchoLink and back. Omit --network to visit every main directory
+and return to DMR. This uses one login and checks the session ID at every
+stop. Only directory navigation occurs. The first unverified transition
+stops the run. The summary records planned, visited and pending networks.
+
+For calls, pass an async next_route(current_network) callback to serve_network.
+After the media handler returns and hangup is confirmed, return a pair of
+network and destination strings, or None to end. Keep the audio socket open.
+Use via_dmr=True for initial DMR onboarding regardless of the first destination.

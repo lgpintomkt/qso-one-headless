@@ -79,6 +79,39 @@ class Networks(unittest.IsolatedAsyncioTestCase):
         session.radio.assert_awaited_once_with("select", "echolink", None)
         self.assertEqual(report, {"setup_screen": "dmr_directory", "network_trace": ["switch"]})
 
+    async def test_same_session(self):
+        import network_client as sdk
+        caps = dict(network_api=True, radio_routes=[dict(network=n, ptt=True) for n in DEST],
+                    busy=False, standby=dict(state="ready"), bridge_online=True)
+        station = MagicMock()
+        session = AsyncMock(url="http://local/sessions/abc")
+        station.return_value.__aenter__.return_value = session
+        session.ready.return_value = {"audio_ready": True}
+        session.finish_setup.return_value = {"screen": "dmr_directory"}
+        session.status.return_value = {"id": "abc"}
+        session.channel = MagicMock()
+        audio = session.channel.return_value.__aenter__.return_value
+        audio.receive_str = AsyncMock(return_value="ready")
+        async def block(*args):
+            await api.asyncio.Event().wait()
+        async def radio(op, network, destination):
+            result = dict(network=network, connection="connected" if op in ("connect","state") else "disconnected")
+            if destination:
+                result["destination"] = destination
+            return result
+        session.radio.side_effect = radio
+        handler = AsyncMock()
+        choose = AsyncMock(side_effect=[("echolink", "123"), ("dmr", "9"), None])
+        with patch.object(sdk, "station", station), patch.object(sdk, "overview", return_value=caps), patch.object(sdk, "receive", block):
+            await sdk.serve_network("local", "token", network="dmr", destination="9",
+                                    handler=handler, credentials=AsyncMock(), licensed=True,
+                                    private=True, next_route=choose)
+        session.login.assert_awaited_once()
+        session.channel.assert_called_once_with("audio")
+        self.assertEqual([x.args[0] for x in session.radio.await_args_list],
+                         ["select", "connect", "state", "hangup"]*3)
+        self.assertEqual([x.args[0].group for x in handler.await_args_list], [9, "123", 9])
+
     async def test_switch_from_dmr(self):
         for name in DEST.keys() - {"dmr"}:
             with self.subTest(network=name):
