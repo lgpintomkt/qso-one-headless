@@ -62,6 +62,7 @@ class Lease:
         self.guard = asyncio.Lock()
         self.route = None
         self.attempted_steps = set()
+        self.tour = {}
         self.mic_progress = {}
         self.touch = transport.GuestTouch()
         self.display = options.get("display", "png")
@@ -560,7 +561,7 @@ class Station:
                     if change and lease.route:
                         raise radio.Rejected("already_connected")
                     if onboarding and auto:
-                        result = await discovery.next_setup(data["next"], lease.attempted_steps,
+                        result = await discovery.next_setup(data["next"], lease.attempted_steps, tour=lease.tour,
                                                             skip_mic=data.get("skip_mic", False),
                                                             start_mic=data.get("start_mic", False))
                         return web.json_response(result, status=202 if "attempted" in result else 200)

@@ -100,7 +100,7 @@ async def serve_network(base, token, *, network, destination, credentials, licen
                 try:
                     timings = (await session.status())["timings"]
                     for key in ("network_trace", "picker_status", "setup_phase", "reader_error",
-                                "fast_reads", "legacy_reads"):
+                                "fast_reads", "legacy_reads", "tour_recovery"):
                         if key in timings:
                             diagnostics[key] = timings[key]
                 except Exception:

@@ -107,7 +107,7 @@ class Session:
                     # page directly. The server records each attempted screen.
                     if transition != report["screen"]:
                         transition = report["screen"]
-                        transition_until = clock() + 3
+                        transition_until = clock() + (12 if transition == "screen_tour" else 3)
                     if clock() < transition_until:
                         await asyncio.sleep(.4)
                         continue

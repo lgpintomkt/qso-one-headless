@@ -348,7 +348,7 @@ def picker_status(report, network):
     return "ready"
 
 
-async def next_setup(network, attempted, *, skip_mic=False, start_mic=False):
+async def next_setup(network, attempted, *, skip_mic=False, start_mic=False, tour=None):
     """Retry transient observations within the client's 30 second request budget."""
     reader = fast_reader.current.get()
     stats = reader.timings if reader else {}
@@ -358,7 +358,7 @@ async def next_setup(network, attempted, *, skip_mic=False, start_mic=False):
             stats["setup_phase"] = "inspect"
             try:
                 result = await _next_setup(network, attempted, skip_mic=skip_mic,
-                                           start_mic=start_mic, stats=stats)
+                                           start_mic=start_mic, stats=stats, tour=tour)
             except (TimeoutError, MissingHierarchy, asyncio.IncompleteReadError) as error:
                 stats["setup_error_phase"] = stats["setup_phase"]
                 stats["setup_error"] = type(error).__name__
@@ -372,9 +372,43 @@ async def next_setup(network, attempted, *, skip_mic=False, start_mic=False):
             return result
 
 
-async def _next_setup(network, attempted, *, skip_mic, start_mic, stats):
+def tour_target(report):
+    if report["screen"] != "screen_tour" or report["application"] != "qso_one":
+        return None
+    controls = report["controls"]
+    skip = classify(controls)[1].get("skip_tour")
+    if not skip or any(n.get("password") == "true" for n in controls):
+        return None
+    try:
+        x, y = android.target(skip)
+    except android.Problem:
+        return None
+    for other in controls:
+        if other is skip or other.get("clickable") != "true":
+            continue
+        box = radio.bounds(other)
+        if not box or (box[0] <= x < box[2] and box[1] <= y < box[3]):
+            return None
+    return skip["bounds"], x, y
+
+
+async def _next_setup(network, attempted, *, skip_mic, start_mic, stats, tour):
     """One guarded action. Allow the first directory to reveal a delayed tour."""
     report = await inspect_screen()
+    # Consume the one recovery opportunity before any further await. A
+    # timed-out initial tap never arms it, even if the screen looks unchanged.
+    original = tour.pop("pending", None) if tour is not None else None
+    if original and original == tour_target(report):
+        stats["tour_recovery"] = "waiting"
+        await asyncio.sleep(1.5)
+        report = await inspect_screen()
+        if original == tour_target(report):
+            await android.verify_focus()
+            attempted.add("tour_retry")
+            stats["tour_recovery"] = "retry_sent"
+            await android.shell(f"input tap {original[1]} {original[2]}", 3)
+            return {"attempted": "retry_skip_tour", "previous_screen": "screen_tour"}
+        stats["tour_recovery"] = "screen_changed"
     reader = fast_reader.current.get()
     if (report["screen"] == "initial_network_picker" and report["application"] == "qso_one"
             and report["screen"] not in attempted):
@@ -465,14 +499,14 @@ async def _next_setup(network, attempted, *, skip_mic, start_mic, stats):
                     return {"attempted": "start_mic_test", "previous_screen": name}
     if action and action in report["actions"] and name not in attempted:
         stats["setup_phase"] = "prepare_" + action
-        result = await apply_step(report, action, attempted)
+        result = await apply_step(report, action, attempted, tour=tour)
         if result:
             return result
     return dict(screen=name, permission=report.get("permission"), application=report["application"],
                 actions=[], already_attempted=name in attempted)
 
 
-async def apply_step(result, action, attempted):
+async def apply_step(result, action, attempted, *, tour=None):
     screen, actions = classify(result["controls"])
     if (result["application"] != "qso_one" or action not in actions
             or screen in attempted or result["screen"] != screen):
@@ -487,7 +521,9 @@ async def apply_step(result, action, attempted):
     attempted.add(screen)
     stats["setup_phase"] = "tap_" + action
     try:
-        await android.shell(f"input tap {x} {y}", 3)
+        output = await android.shell(f"input tap {x} {y}", 3)
+        if action == "skip_tour" and tour is not None and output == "":
+            tour["pending"] = tour_target(result)
     except (TimeoutError, OSError, asyncio.IncompleteReadError):
         if action not in ("skip_tour", "continue_ptt_tip"):
             raise

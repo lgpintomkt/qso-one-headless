@@ -264,6 +264,21 @@ class Inspection(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["attempted"], "skip_tour")
         shell.assert_awaited_once()
 
+    async def test_sticky_tour_recovery(self):
+        xml = self.page("Keep screen on", "Skip", "Next").replace(
+            '[10,20][30,40]" content-desc="Next"', '[50,20][70,40]" content-desc="Next"')
+        tour = discovery.snapshot(xml)
+        moved = discovery.snapshot(xml.replace("[10,20][30,40]", "[11,20][31,40]"))
+        directory = dict(screen="dmr_directory", application="qso_one", actions=[])
+        for last, count in ((tour, 2), (moved, 1), (directory, 1)):
+            attempted, guard = set(), {}
+            with patch("discovery.inspect_screen", side_effect=[tour, tour, last, tour]), patch(
+                    "android.verify_focus"), patch("android.shell", return_value="") as shell, patch(
+                    "discovery.asyncio.sleep", new_callable=AsyncMock):
+                for _ in range(3):
+                    await discovery.next_setup("dmr", attempted, tour=guard)
+                self.assertEqual(shell.await_count, count)
+
     async def test_unconfirmed_tour_never_replays(self):
         tour = discovery.snapshot(self.page("Keep screen on", "Skip", "Next"))
         attempted = {"hardware_ptt_tip"}
