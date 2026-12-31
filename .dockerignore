@@ -6,6 +6,8 @@
 !worker
 !bridge.py
 !radio.py
+!network_radio.py
+!routes.py
 !ptt.py
 !mic_test.py
 
@@ -19,3 +21,5 @@
 !reader/
 !fast_reader.py
 reader/.build-*
+!check_networks.py
+!network_client.py

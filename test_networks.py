@@ -1,0 +1,118 @@
+"""Simulated Android and socket tests. Run check_networks separately against the APK."""
+import unittest
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import check_networks
+import network_radio as api
+import ptt
+import radio
+from routes import Route, KINDS
+import test_radio
+import test_discovery
+
+
+DEST = {"dmr": "268401", "echolink": "*TEST*", "allstarlink": "123",
+        "ysf": "Room A", "d-star": "REF001 C", "m17": "M17-TEST A",
+        "p25": "123", "nxdn": "321", "iax direct": "Home", "beacon": "Test",
+        "irlp": "1234"}
+
+
+def node(label, box=None):
+    raw = test_radio.node(label, bool(box)).replace('text=', 'content-desc=')
+    return raw.replace('[10,20][30,60]', box) if box else raw
+
+
+def directory(n):
+    return ('<hierarchy>' + node(f'{n}, switch network&#10;{n}', '[28,246][140,291]')
+            + node('Connect to ' + DEST[n], '[21,579][699,736]') + '</hierarchy>')
+
+
+def panel(n):
+    return ('<hierarchy><node class="android.view.View" package="' + api.android.PKG + '">'
+            + ''.join(node(v) for v in (n, DEST[n], 'Listening (no traffic yet)', 'TX', 'RX'))
+            + node('Disconnect', '[587,222][678,313]')
+            + node('PTT', '[42,367][172,445]').replace('content-desc=', 'selected="true" content-desc=')
+            + '</node>' + node('Push to talk&#10;TX&#10;Push to talk', '[42,912][678,1037]')
+            + '</hierarchy>')
+
+
+class Networks(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        test_radio.ConnectRows.setUp(self)
+        self.enterContext(patch('ptt.unavailable_reason', return_value=None))
+
+    async def exercise(self, name):
+        route = Route(name, DEST[name])
+        idle, active = ((self.xml, test_radio.ptt_panel()) if name == 'dmr'
+                        else (directory(name), panel(name)))
+        menu = test_discovery.Inspection().menu("Networks", list(DEST))
+        self.dump.side_effect = [menu, menu, idle, idle]
+        self.assertEqual((await api.select(name))["network"], name)
+        self.dump.side_effect = [idle, idle, active, active]
+        self.assertEqual((await api.operate(route, "connect"))["connection"], "connected")
+        self.dump.side_effect = [active, active]
+        self.assertEqual((await api.operate(route, "state"))["destination"], route.destination)
+        self.dump.side_effect = [active]
+        self.assertEqual(await ptt.preflight(None, 268401 if name == 'dmr' else route), ((360, 974), None))
+        self.dump.side_effect = [active, active, idle, idle]
+        self.assertEqual((await api.operate(route, "hangup"))["connection"], "disconnected")
+        self.assertEqual(self.shell.await_count, 3)
+
+    async def test_clipped_menu(self):
+        menu = test_discovery.Inspection().menu("Networks", ["DMR", "NXDN", "M17"])
+        menu = menu.replace('class="android.widget.ScrollView"',
+                            'class="android.widget.ScrollView" scrollable="true" bounds="[0,202][720,1264]"')
+        clipped = menu.replace("[0,274][720,372]", "[0,1244][720,1264]", 2)
+        # One clipped row and two full-height rows.
+        clipped = clipped.replace("[0,1244][720,1264]", "[0,274][720,372]", 1)
+        self.dump.side_effect = [clipped]*2 + [menu]*2 + [directory("nxdn")]*2
+        await api.select("nxdn")
+        self.assertEqual(self.shell.await_count, 2)
+        self.assertTrue(self.shell.await_args_list[0].args[0].startswith("input swipe "))
+
+    async def test_unconfigured(self):
+        self.dump.side_effect = ["<hierarchy>"+node("Choose a different network")+"</hierarchy>"]*2
+        with self.assertRaisesRegex(radio.Rejected, "network_setup_required"):
+            await api.select("echolink")
+        self.shell.assert_not_called()
+
+    async def test_block_uncertain(self):
+        route = Route("p25", "123")
+        xml = directory("p25")
+        for changed in (xml.replace("123", "1234"), xml.replace("579", "580"),
+                        xml.replace("p25", "nxdn"), xml.replace('enabled="true"', 'enabled="false"')):
+            self.dump.side_effect = [xml, changed]
+            with self.assertRaises(radio.Rejected):
+                await api.operate(route, "connect")
+        self.dump.side_effect = [panel("nxdn")] * 2
+        with self.assertRaises(radio.Rejected):
+            await api.operate(route, "hangup")
+        self.shell.assert_not_called()
+
+    async def test_no_press(self):
+        for name, dest in DEST.items():
+            call = MagicMock(route=Route(name, dest))
+            call.state = AsyncMock(return_value=dict(call.route.payload(), connection="connected"))
+            call.receive = AsyncMock(return_value=bytes(320))
+            ws = call.ptt.return_value.__aenter__.return_value
+            ready = {"talkgroup": int(dest)} if name == "dmr" else call.route.payload()
+            ws.receive_json = AsyncMock(side_effect=[dict(ready, ready="nonce"), {"result": "cancelled"}])
+            ws.send_json = AsyncMock()
+            await check_networks.verify(call, {}, lambda _: None)
+            ws.send_json.assert_awaited_once_with({"cancel": True})
+            ws.send_bytes.assert_not_called()
+            self.assertEqual(call.receive.await_count, 50)
+
+    def test_inventory(self):
+        self.assertEqual(set(DEST), set(KINDS))
+        self.assertEqual(set(check_networks.MAIN), set(DEST) - {"irlp"})
+
+
+def case(name):
+    async def test(self):
+        await self.exercise(name)
+    return test
+
+
+for network in DEST:
+    setattr(Networks, "test_" + network.replace(" ", "_").replace("-", "_"), case(network))

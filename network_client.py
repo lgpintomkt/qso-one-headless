@@ -1,0 +1,131 @@
+"""Backend-only SDK for a display-off network call, or a directory-only check."""
+import asyncio
+from contextlib import AsyncExitStack
+from dataclasses import dataclass, field
+
+from aiohttp import ClientResponseError
+
+from check_station import overview
+from client import station
+from lifecycle import RadioFailure, receive
+from routes import Route, KINDS
+
+
+async def request(session, operation, network, destination=None):
+    try:
+        return await session.radio(operation, network, destination)
+    except ClientResponseError as error:
+        reason = (error.headers or {}).get("X-Radio-Conflict", "")
+        code = {
+            "network_setup_required": "NETWORK_SETUP_REQUIRED",
+            "network_not_visible": "NETWORK_NOT_VISIBLE",
+            "destination_unavailable": "DESTINATION_UNAVAILABLE",
+            "group_not_visible": "DESTINATION_UNAVAILABLE",
+            "target_moved": "TARGET_MOVED",
+            "overlay": "OVERLAY",
+            "call_unverified": "CALL_UNVERIFIED",
+            "station_busy": "STATION_BUSY",
+        }.get(reason, "UNCONFIRMED" if error.status == 504 else "RADIO_UNAVAILABLE")
+        raise RadioFailure(code, operation) from None
+
+
+@dataclass(frozen=True)
+class NetworkCall:
+    route: Route
+    session: object = field(repr=False)
+    queue: asyncio.Queue = field(repr=False)
+
+    @property
+    def group(self):
+        return self.route.destination
+
+    async def receive(self):
+        return await self.queue.get()
+
+    async def state(self):
+        return await request(self.session, "state", **self.route.payload())
+
+    def ptt(self):
+        return self.session.ptt(self.route)
+
+
+async def serve_network(base, token, *, network, destination, credentials, licensed,
+                        private, handler, progress=None):
+    """None destination + None handler only verifies the directory. No automatic retry."""
+    if network not in KINDS or licensed is not True or type(private) is not bool:
+        raise ValueError("Check network and operator choices")
+    if (handler is None) != (destination is None):
+        raise ValueError("A destination requires a handler")
+    route = None if destination is None else Route(network, destination)
+    emit = progress or (lambda stage: None)
+    caps = await overview(base, token)
+    if not caps.get("network_api") or not any(
+            row["network"] == network and (not route or row["ptt"]) for row in caps.get("radio_routes", ())):
+        raise RadioFailure("UNSUPPORTED_OPERATION", "Network automation disabled")
+    if caps["busy"] or caps["standby"]["state"] != "ready" or not caps["bridge_online"]:
+        raise RadioFailure("STATION_NOT_READY", "Warm standby required")
+    async with station(base, token, display="off", audio="relay", ptt=bool(route),
+                       defer_login=True, require_standby=True, licensed=True, private=private) as session:
+        emit("login")
+        await session.wait_login()
+        await session.login(await credentials())
+        status = await session.ready()
+        async with asyncio.timeout(60):
+            while not status["audio_ready"]:
+                await asyncio.sleep(.5)
+                status = await session.status()
+        emit("onboarding")
+        setup = await session.finish_setup(network, fast=True, skip_mic=True)
+        if setup.get("picker_status") == "missing" and network != "dmr":
+            # Some releases offer fewer cards than the Networks menu.
+            setup = await session.finish_setup("dmr", fast=True, skip_mic=True)
+        if setup["screen"] in ("network_registration", "login"):
+            raise RadioFailure("NETWORK_SETUP_REQUIRED", "Complete network setup")
+        if setup["screen"] not in ("unknown", "dmr_directory", "network_directory"):
+            raise RadioFailure("SETUP_INCOMPLETE", "Directory unavailable")
+        emit("select")
+        try:
+            selected = await request(session, "select", network)
+        except RadioFailure as exc:
+            if exc.code != "OVERLAY" or "skip_tour" in setup.get("attempted", ()):
+                raise
+            await session.dismiss_tour()
+            selected = await request(session, "select", network)
+        if selected != {"network": network, "connection": "disconnected"}:
+            raise RadioFailure("NETWORK_UNVERIFIED", "Unexpected directory")
+        if not route:
+            return
+        emit("connect")
+        result = await request(session, "connect", network, destination)
+        reader = None
+        async with AsyncExitStack() as stack:
+            try:
+                audio = await stack.enter_async_context(session.channel("audio"))
+                if result != {**route.payload(), "connection": "connected"}:
+                    raise RadioFailure("CALL_UNVERIFIED", "Unexpected call")
+                if await audio.receive_str(timeout=55) != "ready":
+                    raise RadioFailure("AUDIO_UNAVAILABLE", "Audio unavailable")
+                queue = asyncio.Queue(maxsize=5)
+                reader = asyncio.create_task(receive(audio, {"packets": 0, "nonzero": False}, queue))
+                call = NetworkCall(route, session, queue)
+                await call.state()
+                user = asyncio.create_task(handler(call))
+                try:
+                    done, _ = await asyncio.wait((reader, user), return_when=asyncio.FIRST_COMPLETED)
+                    if reader in done:
+                        reader.result()
+                        raise RadioFailure("AUDIO_UNAVAILABLE", "Audio ended")
+                    user.result()
+                finally:
+                    user.cancel()
+                    await asyncio.gather(user, return_exceptions=True)
+            finally:
+                try:
+                    emit("hangup")
+                    end = await request(session, "hangup", network, destination)
+                    if end.get("connection") != "disconnected":
+                        raise RadioFailure("UNCONFIRMED", "Hangup unconfirmed")
+                finally:
+                    if reader:
+                        reader.cancel()
+                        await asyncio.gather(reader, return_exceptions=True)

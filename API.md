@@ -1002,3 +1002,25 @@ one that waited at the licence prompt. No network or talkgroup is selected.
 With HEADLESS_PREWARM=1 the API enables and maintains standby at startup.
 It waits for the manager socket independently of HTTP traffic. A gateway
 only reads readiness. DELETE /v1/standby pauses it until PUT or restart.
+
+## Experimental main network routes
+
+Set HEADLESS_NETWORKS=1 alongside the normal standby, setup, audio and PTT
+settings in staging. DMR also requires HEADLESS_DMR=1. Read network_api and
+radio_routes from GET /v1/station. A route advertises an automation handler,
+not proof of account setup or live validation. See [NETWORKS.md](NETWORKS.md).
+
+After login and onboarding, POST JSON to /v1/sessions/{id}/radio/select with
+`{"network":"m17"}`. For connect, state and hangup under the same prefix,
+send `{"network":"m17","destination":"M17-TEST A"}` using an actual visible
+destination. All destinations are strings. Successful responses echo the
+network and connection plus the destination for calls. A 409 reports a
+conflict in X-Radio-Conflict. Treat 504 as an unknown outcome. Never replay a
+tap after a timeout. Release the session on failure.
+
+The packaged SDK exposes serve_network with network, destination, credentials,
+licensed, private and handler keyword arguments. NetworkCall provides route,
+state(), receive() and ptt(). For non-DMR, /ptt?route=current requires the
+current verified route. Match both network and destination in the ready
+response before using the existing gesture protocol. DMR retains the
+talkgroup parameter and integer ready response.

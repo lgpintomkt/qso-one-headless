@@ -6,6 +6,8 @@ import secrets
 from aiohttp import web, WSMsgType
 import android
 import radio
+import network_radio
+from routes import Route
 import transport
 
 ARM_SECONDS = 5
@@ -86,6 +88,11 @@ async def preflight(lease, group):
                 return None, "missing_dump"
             await asyncio.sleep(.25)
             continue
+        if isinstance(group, Route):
+            view = network_radio.inspect(tree, group.network, group)
+            if view.state != "connected" or not view.point or not view.tx:
+                return None, "panel_unverified"
+            return view.tx, unavailable_reason(lease)
         point, reason = check_target(tree, group)
         return point, reason or unavailable_reason(lease)
 
@@ -101,7 +108,8 @@ async def gesture(ws, lease, group):
             return None
     nonce = secrets.token_urlsafe(16)
     async with asyncio.timeout(ARM_SECONDS):
-        await ws.send_json({"ready": nonce, "talkgroup": group})
+        destination = group.payload() if isinstance(group, Route) else {"talkgroup": group}
+        await ws.send_json({"ready": nonce, **destination})
         if await ws.receive_json() != {"down": nonce}:
             return "cancelled"
     # Demand a live capture packet after checking focus. Never turn a
@@ -146,8 +154,16 @@ async def serve(request, lease):
     if not lease.options.get("ptt"):
         raise web.HTTPForbidden()
     raw = request.query.get("talkgroup", "")
-    if not re.fullmatch("[1-9][0-9]{0,7}", raw) or int(raw) > 16777215:
+    if request.query.get("route") == "current":
+        if raw or not lease.route or lease.route.network == "dmr":
+            raise web.HTTPConflict()
+        group = lease.route
+    elif lease.route and (lease.route.network != "dmr" or lease.route.destination != raw):
+        raise web.HTTPConflict()
+    elif not re.fullmatch("[1-9][0-9]{0,7}", raw) or int(raw) > 16777215:
         raise web.HTTPBadRequest()
+    else:
+        group = int(raw)
     if lease.guard.locked() or "ptt" in lease.channels or not available(lease):
         raise web.HTTPConflict()
     ws = web.WebSocketResponse(compress=False, max_msg_size=512, timeout=1)
@@ -158,7 +174,7 @@ async def serve(request, lease):
         async with lease.guard:
             await ws.prepare(request)
             try:
-                result = await gesture(ws, lease, int(raw))
+                result = await gesture(ws, lease, group)
             except radio.Unconfirmed:
                 result = "release_unconfirmed"
             except TimeoutError:

@@ -1,6 +1,7 @@
 """Small async client for a trusted gateway. Keep the token off the browser."""
 import asyncio
 import os
+from routes import KINDS, Route
 from contextlib import asynccontextmanager
 
 from aiohttp import ClientResponseError, ClientSession, ClientTimeout
@@ -48,7 +49,7 @@ class Session:
 
     async def finish_setup(self, network="dmr", *, recording=None, skip_mic=False, on_mic=None, fast=False, on_step=None, start_mic=False):
         """Drive only the known setup pages. Return at any operator decision."""
-        if network not in ("dmr", "echolink"):
+        if network not in KINDS:
             raise ValueError("Unsupported initial network")
         steps = {"welcome": "get_started", "update": "defer_update",
                  "microphone_setup": "skip_mic_test", "microphone_complete": "finish_mic_test",
@@ -170,6 +171,14 @@ class Session:
             if response.status != 202:
                 raise RuntimeError("Tour dismissal unconfirmed")
 
+    async def radio(self, operation, network, destination=None):
+        if operation not in ("select", "connect", "state", "hangup") or network not in KINDS:
+            raise ValueError("Invalid radio request")
+        data = {"network": network} if operation == "select" else Route(network, destination).payload()
+        async with self.http.post(self.url + "/radio/" + operation, json=data, timeout=95,
+                                  allow_redirects=False) as response:
+            return await response.json()
+
     async def connect_dmr(self, talkgroup):
         data = {"network": "dmr", "server": "brandmeister", "talkgroup": talkgroup}
         async with self.http.post(self.url + "/connect", json=data, timeout=95,
@@ -204,6 +213,11 @@ class Session:
 
     def ptt(self, talkgroup):
         """One press per socket. Use only after an explicit operator request."""
+        if isinstance(talkgroup, Route):
+            if talkgroup.network != "dmr":
+                return self.http.ws_connect(self.url + "/ptt", params={"route": "current"},
+                                            max_msg_size=512, compress=0)
+            talkgroup = int(talkgroup.destination)
         if type(talkgroup) is not int or not 1 <= talkgroup <= 16777215:
             raise ValueError("Invalid talkgroup")
         return self.http.ws_connect(self.url + "/ptt", params={"talkgroup": str(talkgroup)},

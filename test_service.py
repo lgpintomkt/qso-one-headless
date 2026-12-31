@@ -615,6 +615,39 @@ class StationTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(r.status, 200)
             self.assertEqual(play.await_args.args[1], bytes(320000))
 
+    async def test_bound_network_route(self):
+        from test_networks import panel, directory
+        await self.prepare_ptt()
+        data = {"network": "p25", "destination": "123"}
+
+        async def post(op, body=data):
+            return await self.client.post(self.path + "/radio/" + op, json=body, headers=AUTH)
+
+        with patch.dict("os.environ", HEADLESS_NETWORKS="0"):
+            self.assertEqual((await post("connect")).status, 403)
+        self.enterContext(patch.dict("os.environ", HEADLESS_NETWORKS="1"))
+        self.enterContext(patch("network_radio.asyncio", sleep=AsyncMock()))
+        shell = self.enterContext(patch("android.shell", new_callable=AsyncMock))
+        idle, active = directory("p25"), panel("p25")
+        with patch("android.form_xml", side_effect=[idle]*4 + [active]*7 + [idle]*2):
+            self.assertEqual((await post("select", {"network": "p25"})).status, 200)
+            self.assertEqual((await post("connect")).status, 200)
+            self.assertEqual((await post("hangup", dict(data, destination="456"))).status, 409)
+            self.assertEqual((await post("state")).status, 200)
+            with self.assertRaises(WSServerHandshakeError):
+                await self.ws("ptt?talkgroup=123")
+            ws = await self.ws("ptt?route=current")
+            ready = await ws.receive_json(timeout=1)
+            self.assertEqual(ready["network"], "p25")
+            self.assertEqual(ready["destination"], "123")
+            await ws.send_json({"cancel": True})
+            self.assertEqual(await ws.receive_json(timeout=1), {"result": "cancelled"})
+            await ws.close()
+            self.assertEqual((await post("hangup")).status, 200)
+            self.assertEqual((await post("state")).status, 409)
+        self.assertEqual(shell.await_count, 2)
+        self.command.assert_not_awaited()
+
     async def test_ptt_disabled(self):
         with patch.dict("os.environ", HEADLESS_PTT="0"):
             r = await self.client.post("/v1/sessions", headers=AUTH, json={"ptt": True, "audio": "relay"})

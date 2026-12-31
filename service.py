@@ -13,6 +13,8 @@ import discovery
 import bridge
 import transport
 import radio
+import network_radio
+from routes import KINDS, Route
 import ptt
 import mic_test
 
@@ -25,6 +27,10 @@ if not 60 <= BOOT_SECONDS <= 900:
 HANDOFF_SECONDS = BOOT_SECONDS + 210
 # Allow for onboarding, optional sign-in and client polling.
 STARTUP_SECONDS = HANDOFF_SECONDS + 150
+
+
+def network_api():
+    return os.getenv("HEADLESS_NETWORKS") == "1"
 
 
 def valid_login(login):
@@ -54,6 +60,7 @@ class Lease:
         self.listeners = set()
         self.channels = {}
         self.guard = asyncio.Lock()
+        self.route = None
         self.attempted_steps = set()
         self.mic_progress = {}
         self.touch = transport.GuestTouch()
@@ -338,7 +345,10 @@ class Station:
             bridge_online=self.worker.online(), display_profiles=["png", *bridge.PROFILES],
             # Automated destinations only. No account or guest state is inferred.
             radio_routes=([dict(network="dmr", provider="brandmeister", destination="visible_group",
-                                ptt=ptt_enabled)] if self.dmr else []),
+                                ptt=ptt_enabled)] if self.dmr else []) + (
+                [dict(network=n, destination=k, ptt=ptt_enabled, experimental=True)
+                 for n, k in KINDS.items() if n != "dmr"] if network_api() else []),
+            network_api=network_api(),
             audio_formats=bridge.FORMATS,
             automation=["defer_login", "next_setup", "onboarding", "login_form", "screen_state", "screen_inspection"],
             microphone_test=mic_test.enabled(), experimental_ptt=ptt_enabled, experimental_dmr=self.dmr, max_sessions=1))
@@ -430,11 +440,28 @@ class Station:
         if test and (not mic_test.enabled() or lease.options.get("audio") != "relay"):
             raise web.HTTPForbidden(text="Microphone test requires opt-in and Relay audio")
         hangup = request.path.endswith("/hangup")
-        if change and not test and not onboarding and not self.dmr and not (
+        operation = request.match_info.get("operation")
+        if operation and not network_api():
+            raise web.HTTPForbidden(text="Network controls disabled")
+        if change and not operation and not test and not onboarding and not self.dmr and not (
                 hangup and os.getenv("HEADLESS_HANGUP") == "1"):
             raise web.HTTPForbidden(text="DMR actions disabled")
         destination = None
-        if onboarding:
+        if operation:
+            try:
+                data = await request.json()
+                selecting = operation == "select"
+                if not isinstance(data, dict) or set(data) != ({"network"} if selecting else {"network", "destination"}):
+                    raise ValueError()
+                network = data["network"]
+                if not isinstance(network, str) or network not in KINDS:
+                    raise ValueError()
+                route = None if selecting else Route(**data)
+            except ValueError:
+                raise web.HTTPBadRequest(text="Invalid radio destination")
+            if network == "dmr" and not self.dmr:
+                raise web.HTTPForbidden()
+        elif onboarding:
             try:
                 data = await request.json()
             except ValueError:
@@ -443,7 +470,7 @@ class Station:
                     and set(data) in ({"next"}, {"next", "skip_mic"}, {"next", "skip_mic", "start_mic"})
                     and type(data.get("start_mic", False)) is bool
                     and (not data.get("start_mic") or data.get("skip_mic") is True)
-                    and type(data.get("skip_mic", False)) is bool and data["next"] in ("dmr", "echolink"))
+                    and type(data.get("skip_mic", False)) is bool and isinstance(data["next"], str) and data["next"] in (KINDS if network_api() else ("dmr", "echolink")))
             if auto and data.get("start_mic") and not mic_test.enabled():
                 raise web.HTTPForbidden(text="Guest microphone disabled")
             if not auto and (not isinstance(data, dict) or set(data) != {"action"}
@@ -519,6 +546,18 @@ class Station:
                             clip[:] = bytes(len(clip))
                             if lease.mic_progress["phase"] in ("uploading", "checking", "warming", "playing", "confirming_retry"):
                                 lease.mic_progress["phase"] = "interrupted"
+                    if operation:
+                        if operation in ("select", "connect") and lease.route:
+                            raise radio.Rejected("already_connected")
+                        if operation == "select":
+                            return web.json_response(await network_radio.select(network))
+                        if operation != "connect" and lease.route != route:
+                            raise radio.Rejected("destination_changed")
+                        result = await network_radio.operate(route, operation)
+                        lease.route = None if operation == "hangup" else route
+                        return web.json_response(result)
+                    if change and lease.route:
+                        raise radio.Rejected("already_connected")
                     if onboarding and auto:
                         result = await discovery.next_setup(data["next"], lease.attempted_steps,
                                                             skip_mic=data.get("skip_mic", False),
@@ -649,6 +688,7 @@ def build(token, socket=SOCKET, ttl=60, *, worker=None, serve_worker=False, dmr=
     app.router.add_get(path + "/screen", station.radio_request, allow_head=False)
     for action in ("mic-test", "connect", "disconnect", "hangup", "onboarding", "navigation"):
         app.router.add_post(path + "/" + action, station.radio_request)
+    app.router.add_post(path + "/radio/{operation:select|connect|state|hangup}", station.radio_request)
     app.router.add_post(path + "/login", station.login)
     app.router.add_post(path + "/heartbeat", station.heartbeat)
     app.router.add_get(path + "/{kind:events|control|media|audio|ptt}", station.channel)
