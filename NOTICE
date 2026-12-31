@@ -1,0 +1,16 @@
+QSO One Headless includes code from HAMNET Relay by Luís Pinto (CR7CKE)
+https://github.com/lgpintomkt/hamnet-relay/tree/d5a37d74b4783361ca3d911df015e3b1b4a61de6
+AGPL-3.0-only. See LICENSE.
+
+android.py is taken from Relay. guest_manager.py and its tests are adapted
+for standalone ephemeral stations. transport.py extracts the Cuttlefish
+signaling and Android input handlers from station.py. Changes for QSO One
+Headless dated 2026-12-29. No APK or station image is bundled.
+
+bridge.py, the adaptive frame loop in transport.py and the Chromium worker
+under worker/ adapt HAMNET Relay station.py, web/ and deploy/audio/ from
+the same revision. Adapted for per-lease media on 2026-12-29.
+
+The optional guest microphone grant and Discovery capture adapt
+deploy/wsl/boot.sh and web/mic-check.js from the HAMNET Relay revision
+above. Headless adds buffered setup playback and API controls (2026-12-29).

@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Relay · Station audio</title>
+</head>
+<body>
+  <main>
+    <h1>Station audio</h1>
+    <p id="state" role="status">Checking station audio…</p>
+    <button class="primary" id="arm" hidden>Start audio bridge</button>
+    <section id="levels" hidden>
+      <p>Operator microphone → station</p>
+      <meter id="operator-level" min="0" max="127" value="0" aria-label="Operator microphone"></meter>
+      <p id="operator-count"></p>
+      <p>Android audio → operator</p>
+      <meter id="android-level" min="0" max="127" value="0" aria-label="Android sound"></meter>
+      <p id="android-count"></p>
+      <p id="transport"></p>
+      <button id="resume" hidden>Resume station audio</button>
+    </section>
+    <p>Audio stays between Android and the approved operator. This tab does not use your microphone or speakers.</p>
+  </main>
+  <script src="/codec.js"></script>
+  <script src="/bridge.js"></script>
+</body>
+</html>
