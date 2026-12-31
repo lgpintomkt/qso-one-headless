@@ -270,14 +270,35 @@ class Inspection(unittest.IsolatedAsyncioTestCase):
         tour = discovery.snapshot(xml)
         moved = discovery.snapshot(xml.replace("[10,20][30,40]", "[11,20][31,40]"))
         directory = dict(screen="dmr_directory", application="qso_one", actions=[])
-        for last, count in ((tour, 2), (moved, 1), (directory, 1)):
+        unknown = dict(screen="unknown", application="qso_one", actions=[])
+        for pages, count in (([tour, tour, tour, tour], 2), ([tour, tour, moved, directory], 1),
+                             ([tour, tour, directory, tour], 1), ([tour, unknown, moved, moved], 2),
+                             ([tour, tour, moved, moved, moved], 2)):
             attempted, guard = set(), {}
-            with patch("discovery.inspect_screen", side_effect=[tour, tour, last, tour]), patch(
-                    "android.verify_focus"), patch("android.shell", return_value="") as shell, patch(
+            with patch("discovery.inspect_screen", side_effect=pages), patch(
+                    "android.verify_focus"), patch("android.shell", return_value="warning\nQSO_SKIP_OK") as shell, patch(
                     "discovery.asyncio.sleep", new_callable=AsyncMock):
                 for _ in range(3):
                     await discovery.next_setup("dmr", attempted, tour=guard)
                 self.assertEqual(shell.await_count, count)
+
+    def test_tour_avoids_overlapping_controls(self):
+        xml = self.page("Keep screen on", "Skip", "Next")
+        self.assertIsNone(discovery.tour_target(discovery.snapshot(xml)))
+        partial = xml.replace('[10,20][30,40]" content-desc="Next"',
+                              '[18,20][30,40]" content-desc="Next"')
+        self.assertEqual(discovery.tour_target(discovery.snapshot(partial)),
+                         ("[10,20][30,40]", 15, 30))
+
+    async def test_tour_unconfirmed_input_disarms_retry(self):
+        tour = discovery.snapshot(self.page("Keep screen on", "Skip", "Next"))
+        attempted, guard = set(), {}
+        with patch("discovery.inspect_screen", return_value=tour), patch(
+                "android.verify_focus"), patch("android.shell", return_value="error") as shell:
+            for _ in range(3):
+                await discovery.next_setup("dmr", attempted, tour=guard)
+            shell.assert_awaited_once()
+            self.assertFalse(guard)
 
     async def test_unconfirmed_tour_never_replays(self):
         tour = discovery.snapshot(self.page("Keep screen on", "Skip", "Next"))

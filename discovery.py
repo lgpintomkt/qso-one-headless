@@ -383,32 +383,46 @@ def tour_target(report):
         x, y = android.target(skip)
     except android.Problem:
         return None
-    for other in controls:
-        if other is skip or other.get("clickable") != "true":
-            continue
-        box = radio.bounds(other)
-        if not box or (box[0] <= x < box[2] and box[1] <= y < box[3]):
-            return None
-    return skip["bounds"], x, y
+    # The directory may remain in the tree behind the tour. Use only a
+    # point inside Skip that is clear of every other interactive control.
+    left, top, right, bottom = radio.bounds(skip)
+    boxes = [radio.bounds(n) for n in controls if n is not skip and n.get("clickable") == "true"]
+    if not all(boxes):
+        return None
+    for px in (x, (left + x)//2, (right + x)//2):
+        for py in (y, (top + y)//2, (bottom + y)//2):
+            if not any(l <= px < r and t <= py < b for l, t, r, b in boxes):
+                return skip["bounds"], px, py
+    return None
 
 
 async def _next_setup(network, attempted, *, skip_mic, start_mic, stats, tour):
     """One guarded action. Allow the first directory to reveal a delayed tour."""
     report = await inspect_screen()
-    # Consume the one recovery opportunity before any further await. A
-    # timed-out initial tap never arms it, even if the screen looks unchanged.
-    original = tour.pop("pending", None) if tour is not None else None
-    if original and original == tour_target(report):
-        stats["tour_recovery"] = "waiting"
-        await asyncio.sleep(1.5)
-        report = await inspect_screen()
-        if original == tour_target(report):
-            await android.verify_focus()
-            attempted.add("tour_retry")
-            stats["tour_recovery"] = "retry_sent"
-            await android.shell(f"input tap {original[1]} {original[2]}", 3)
-            return {"attempted": "retry_skip_tour", "previous_screen": "screen_tour"}
-        stats["tour_recovery"] = "screen_changed"
+    if tour and tour.get("pending"):
+        if report["screen"] not in ("unknown", "screen_tour"):
+            tour.clear()
+            stats["tour_recovery"] = "dismissed"
+        elif report["screen"] == "screen_tour":
+            # Never reuse the first tap's coordinates. The card may have
+            # moved during its entrance animation. Require two fresh matches.
+            candidate = tour_target(report)
+            stats["tour_recovery"] = "blocked_target" if not candidate else "settling"
+            if candidate:
+                await asyncio.sleep(.8)
+                report = await inspect_screen()
+                if candidate == tour_target(report):
+                    await android.verify_focus()
+                    tour.clear()
+                    attempted.add("tour_retry")
+                    stats["tour_recovery"] = "retry_sent"
+                    await android.shell(f"input tap {candidate[1]} {candidate[2]}", 3)
+                    return {"attempted": "retry_skip_tour", "previous_screen": "screen_tour"}
+                if report["screen"] not in ("unknown", "screen_tour"):
+                    tour.clear()
+                    stats["tour_recovery"] = "dismissed"
+                else:
+                    stats["tour_recovery"] = "target_changed"
     reader = fast_reader.current.get()
     if (report["screen"] == "initial_network_picker" and report["application"] == "qso_one"
             and report["screen"] not in attempted):
@@ -521,9 +535,15 @@ async def apply_step(result, action, attempted, *, tour=None):
     attempted.add(screen)
     stats["setup_phase"] = "tap_" + action
     try:
-        output = await android.shell(f"input tap {x} {y}", 3)
-        if action == "skip_tour" and tour is not None and output == "":
-            tour["pending"] = tour_target(result)
+        if action == "skip_tour" and tour is not None:
+            output = await android.shell(f"input tap {x} {y} && echo QSO_SKIP_OK", 3)
+            if output.splitlines()[-1:] == ["QSO_SKIP_OK"]:
+                tour["pending"] = True
+                stats["tour_recovery"] = "armed"
+            else:
+                stats["tour_recovery"] = "input_unconfirmed"
+        else:
+            await android.shell(f"input tap {x} {y}", 3)
     except (TimeoutError, OSError, asyncio.IncompleteReadError):
         if action not in ("skip_tour", "continue_ptt_tip"):
             raise
