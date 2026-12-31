@@ -15,6 +15,7 @@
 !client.py
 !lifecycle.py
 !check_station.py
+!hamnet_dmr.py
 !reader/
 !fast_reader.py
 reader/.build-*
