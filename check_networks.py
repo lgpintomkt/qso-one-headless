@@ -72,7 +72,7 @@ async def run(targets, private, login, via_dmr=False, switch=False):
 
         def stage(name):
             result["stage"] = name
-            print(network, name, round(time.monotonic() - started, 1), flush=True)
+            print(result.get("pending", network), name, round(time.monotonic() - started, 1), flush=True)
 
         async def handler(call):
             try:

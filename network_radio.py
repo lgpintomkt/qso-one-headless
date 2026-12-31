@@ -36,7 +36,49 @@ class View:
     tx: tuple | None = None
 
 
-def inspect(tree, network, route=None):
+# The network title and action can be merged, abbreviated or separate.
+# Never infer the current network from the requested destination.
+ALIASES = {**discovery.NETWORKS, "allstar": "allstarlink", "echo link": "echolink",
+           "allstar link": "allstarlink", "d star": "d-star", "dstar": "d-star"}
+NETWORK_WORD = re.compile(r"(?<!\w)(" + "|".join(
+    re.escape(n) for n in sorted(ALIASES, key=len, reverse=True)) + r")(?!\w)")
+
+
+def directory_switch(nodes, parents, info):
+    switches = [n for n in nodes if "switch network" in label(n)
+                and not n.get("class", "").endswith("EditText")]
+    info["switches"] = len(switches)
+    if len(switches) != 1:
+        return None, None
+    source = owner = switches[0]
+    while owner is not None and owner.get("clickable") != "true":
+        owner = parents.get(owner)
+    if owner is None or owner not in nodes or owner.get("enabled") != "true":
+        info["selector"] = "inactive"
+        return None, None
+
+    names = {ALIASES[word] for word in NETWORK_WORD.findall(label(source))}
+    titles = {ALIASES[label(n)] for n in nodes
+              if n.get("class", "").endswith((".View", ".TextView"))
+              and n.get("clickable") != "true" and label(n) in ALIASES}
+    info.update(selector_names=sorted(names), titles=sorted(titles))
+    if len(names) > 1 or (titles and names and titles != names):
+        info["selector"] = "conflict"
+        return None, None
+    if names:
+        info["selector"] = "inline"
+        return owner, next(iter(names))
+    # A standalone switch needs independent directory evidence. Ignore picker
+    # buttons, editable values and ambiguous titles during transitions.
+    fields = [n for n in nodes if n.get("class", "").endswith(".EditText")]
+    if len(titles) == 1 and len(fields) == 1:
+        info["selector"] = "separate"
+        return owner, next(iter(titles))
+    info["selector"] = "missing_title"
+    return None, None
+
+
+def inspect(tree, network, route=None, *, info=None):
     nodes = [n for n in tree.iter("node") if n.get("visible-to-user") != "false"]
     parents = {n: p for p in tree.iter() for n in p}
     if any(n.get("package") != android.PKG for n in nodes):
@@ -87,11 +129,9 @@ def inspect(tree, network, route=None):
             point = safe(tx)
         return View("connected", network, safe(end[0]), point)
 
-    switches = [(n, re.fullmatch(r"(.+?)\s*,?\s*switch network(?: (.+))?", label(n))) for n in buttons]
-    switches = [(n, m[1]) for n, m in switches if m and m[1] in KINDS and m[2] in (None, m[1])]
-    if len(switches) != 1:
+    switch, current = directory_switch(nodes, parents, info if info is not None else {})
+    if switch is None:
         return View("directory_unavailable")
-    switch, current = switches[0]
     if current != network:
         return View("switch", current, safe(switch))
     if route is None or network == "dmr":
@@ -143,10 +183,12 @@ async def select(network, trace=None):
         xml = await read()
         report = discovery.snapshot(xml)
         controls = report["controls"]
+        tree = radio.parse_dump(xml)
+        info.clear()
         info.update(screen=report["screen"], visible=report["visible_networks"],
                     fields=sum(n["class"] == "EditText" for n in controls),
                     buttons=sum(n["class"] == "Button" for n in controls),
-                    switches=sum("switch network" in label(n) for n in radio.parse_dump(xml).iter("node")))
+                    switches=sum("switch network" in label(n) for n in tree.iter("node")))
         if report["screen"] == "network_picker":
             controls = report["controls"]
             rows = discovery.menu_rows(controls, "network_picker")
@@ -166,7 +208,7 @@ async def select(network, trace=None):
             if box and heights and box[3] - box[1] >= 3 * median(heights):
                 return View("scroll", report["network"], box)
             return View("picker", report["network"])
-        return inspect(radio.parse_dump(xml), network)
+        return inspect(tree, network, info=info)
 
     attempted = set()
     previous = None

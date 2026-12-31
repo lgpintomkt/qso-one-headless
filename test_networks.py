@@ -112,6 +112,33 @@ class Networks(unittest.IsolatedAsyncioTestCase):
                          ["select", "connect", "state", "hangup"]*3)
         self.assertEqual([x.args[0].group for x in handler.await_args_list], [9, "123", 9])
 
+    async def test_split_selector_round_trip(self):
+        menu = test_discovery.Inspection().menu("Networks", ["DMR", "EchoLink"])
+        field = node("Search").replace("widget.View", "widget.EditText")
+        switch = node("Switch network", "[28,246][140,291]").replace("widget.Button", "widget.View")
+        echo = "<hierarchy>" + switch + node("EchoLink") + field + "</hierarchy>"
+        loading = "<hierarchy>" + node("EchoLink") + "</hierarchy>"
+        self.dump.side_effect = [self.xml]*2 + [menu]*2 + [loading] + [echo]*4 + [menu]*2 + [self.xml]*2
+        trace = []
+        self.assertEqual((await api.select("echolink", trace))["network"], "echolink")
+        self.assertEqual(trace[-1]["selector"], "separate")
+        self.assertEqual((await api.select("dmr", trace))["network"], "dmr")
+        self.assertEqual(self.shell.await_count, 4)
+
+    def test_selector_aliases_and_conflicts(self):
+        field = node("EchoLink").replace("widget.View", "widget.EditText")
+        for text, heading, expected in (
+                ("EchoLink, switch network&#10;Echo", "EchoLink", "directory"),
+                ("Switch network: EchoLink", "EchoLink", "directory"),
+                ("DMR, switch network EchoLink", "EchoLink", "directory_unavailable"),
+                ("DMR, switch network", "EchoLink", "directory_unavailable"),
+                ("Switch network", "", "directory_unavailable"),
+                ("Switch network", "YSF", "switch")):
+            with self.subTest(text=text, heading=heading):
+                xml = ("<hierarchy>" + node(text, "[28,246][140,291]") +
+                       node(heading) + field + "</hierarchy>")
+                self.assertEqual(api.inspect(radio.parse_dump(xml), "echolink").state, expected)
+
     async def test_switch_from_dmr(self):
         for name in DEST.keys() - {"dmr"}:
             with self.subTest(network=name):
