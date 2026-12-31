@@ -6,6 +6,7 @@ from statistics import median
 
 import android
 import discovery
+import fast_reader
 import radio
 from routes import KINDS, Route
 
@@ -255,7 +256,12 @@ async def select(network, trace=None):
                 if not view.point:
                     raise radio.Rejected("network_not_visible")
                 attempted.add(view.state)
-                outcome = await tap(view.point)
+                reader = fast_reader.current.get()
+                if reopen and reader is not None and not reader.disabled:
+                    await android.verify_focus()
+                    outcome = "accessibility_" + await reader.open_networks()
+                else:
+                    outcome = await tap(view.point)
                 if trace is not None:
                     trace[-1]["tap"] = outcome
                 if view.state == "switch":

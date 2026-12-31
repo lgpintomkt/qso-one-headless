@@ -72,3 +72,11 @@ For calls, pass an async next_route(current_network) callback to serve_network.
 After the media handler returns and hangup is confirmed, return a pair of
 network and destination strings, or None to end. Keep the audio socket open.
 Use via_dmr=True for initial DMR onboarding regardless of the first destination.
+
+If a menu tap leaves the same selector unchanged across four fresh reads,
+the fast reader can request one Android accessibility click on that selector.
+The private N command takes no coordinates or label input. It requires a
+unique visible, enabled QSO One switch with unchanged bounds and label.
+The trace reports accessibility_accepted when Android accepts the request.
+The test still requires the picker and destination directory to be observed.
+This action cannot select a destination, start a call or press PTT.

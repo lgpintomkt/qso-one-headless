@@ -13,6 +13,16 @@ import fast_reader
 
 
 class ReadTests(unittest.IsolatedAsyncioTestCase):
+    async def test_network_action_protocol(self):
+        for code, expected in enumerate(("no_selector", "changed", "rejected", "accepted")):
+            reader = fast_reader.Reader({})
+            reader.writer = MagicMock()
+            reader.writer.drain = AsyncMock()
+            reader.reader = asyncio.StreamReader()
+            reader.reader.feed_data(code.to_bytes(4, "big"))
+            self.assertEqual(await reader.open_networks(), expected)
+            reader.writer.write.assert_called_once_with(b"N")
+
     async def test_refresh_replaces_active_pipe_only(self):
         reader = fast_reader.Reader({})
         writer = reader.writer = MagicMock()

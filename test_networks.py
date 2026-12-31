@@ -112,6 +112,28 @@ class Networks(unittest.IsolatedAsyncioTestCase):
                          ["select", "connect", "state", "hangup"]*3)
         self.assertEqual([x.args[0].group for x in handler.await_args_list], [9, "123", 9])
 
+    async def test_echo_return_accessibility(self):
+        menu = test_discovery.Inspection().menu("Networks", ["DMR", "EchoLink"])
+        echo = directory("echolink")
+        self.shell.return_value = ""
+        reader = MagicMock(disabled=False)
+        reader.open_networks = AsyncMock(return_value="accepted")
+        for success in (True, False):
+            with self.subTest(success=success), patch("network_radio.fast_reader.current") as context:
+                context.get.return_value = reader
+                self.shell.reset_mock()
+                reader.open_networks.reset_mock()
+                self.dump.side_effect = [echo]*6 + ([menu]*2 + [self.xml]*2 if success else [echo]*12)
+                trace = []
+                if success:
+                    await api.select("dmr", trace)
+                else:
+                    with self.assertRaisesRegex(radio.Rejected, "network_picker_not_observed"):
+                        await api.select("dmr", trace)
+                reader.open_networks.assert_awaited_once()
+                self.assertIn("accessibility_accepted", [e.get("tap") for e in trace])
+                self.assertEqual(self.shell.await_count, 2 if success else 1)
+
     async def test_echo_return_consumed_menu_tap(self):
         menu = test_discovery.Inspection().menu("Networks", ["DMR", "EchoLink"])
         echo = directory("echolink")

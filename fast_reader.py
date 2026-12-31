@@ -29,7 +29,7 @@ class Reader:
         if not dex.startswith(b"dex\n") or len(dex) > 65536:
             raise ValueError()
         # The executable is fixed at image build time. The only other input
-        # on this raw ADB stream is R (fresh snapshot) or Q (quit).
+        # on this raw ADB stream is R (snapshot), N (network menu) or Q (quit).
         command = ("exec:umask 077; d=$(mktemp -d /data/local/tmp/qso.XXXXXX) || exit 1; "
                    "trap 'rm -f \"$d/r.dex\"; rmdir \"$d\"' EXIT; "
                    f'head -c {len(dex)} > "$d/r.dex" && chmod 400 "$d/r.dex" && '
@@ -110,6 +110,27 @@ class Reader:
             self.timings["reader_failure_stage"] = self.stage
             await self.close()
             return None
+
+    async def open_networks(self):
+        """One semantic click on the last snapshot's unique network selector."""
+        async with self.lock:
+            if self.disabled or not self.writer:
+                return "unavailable"
+            try:
+                async with asyncio.timeout(4):
+                    self.writer.write(b"N")
+                    await self.writer.drain()
+                    code = int.from_bytes(await self.reader.readexactly(4), "big", signed=True)
+                    if code in (-1, 0, 1, 2, 3):
+                        return {-1: "uncertain", 0: "no_selector", 1: "changed",
+                                2: "rejected", 3: "accepted"}[code]
+            except (OSError, EOFError, RuntimeError):
+                pass
+            except asyncio.CancelledError:
+                await self.close()
+                raise
+            await self.close()
+            return "uncertain"
 
     async def refresh(self):
         """Reopen on the next read, without reviving a failed pipe."""
