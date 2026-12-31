@@ -349,6 +349,30 @@ def picker_status(report, network):
 
 
 async def next_setup(network, attempted, *, skip_mic=False, start_mic=False):
+    """Retry transient observations within the client's 30 second request budget."""
+    reader = fast_reader.current.get()
+    stats = reader.timings if reader else {}
+    before = attempted.copy()
+    async with asyncio.timeout(26):
+        for attempt in range(3):
+            stats["setup_phase"] = "inspect"
+            try:
+                result = await _next_setup(network, attempted, skip_mic=skip_mic,
+                                           start_mic=start_mic, stats=stats)
+            except (TimeoutError, MissingHierarchy, asyncio.IncompleteReadError) as error:
+                stats["setup_error_phase"] = stats["setup_phase"]
+                stats["setup_error"] = type(error).__name__
+                # Every input records its screen before dispatch, including Start.
+                if attempted != before or attempt == 2:
+                    raise
+                stats["setup_rechecks"] = stats.get("setup_rechecks", 0) + 1
+                await asyncio.sleep(.35)
+                continue
+            stats["setup_phase"] = "complete"
+            return result
+
+
+async def _next_setup(network, attempted, *, skip_mic, start_mic, stats):
     """One guarded action. Allow the first directory to reveal a delayed tour."""
     report = await inspect_screen()
     reader = fast_reader.current.get()
@@ -375,6 +399,7 @@ async def next_setup(network, attempted, *, skip_mic=False, start_mic=False):
     if (network == "dmr" and "hardware_ptt_tip" in attempted
             and "screen_tour" not in attempted and "tour_checked" not in attempted
             and report["screen"] == "dmr_directory" and reader and not reader.disabled):
+        stats["setup_phase"] = "tour_inspect"
         until = asyncio.get_running_loop().time() + 3
         for _ in range(6):
             if reader.disabled or asyncio.get_running_loop().time() >= until:
@@ -439,6 +464,7 @@ async def next_setup(network, attempted, *, skip_mic=False, start_mic=False):
                     await android.shell(f"input tap {x} {y}", 3)
                     return {"attempted": "start_mic_test", "previous_screen": name}
     if action and action in report["actions"] and name not in attempted:
+        stats["setup_phase"] = "prepare_" + action
         result = await apply_step(report, action, attempted)
         if result:
             return result
@@ -454,10 +480,49 @@ async def apply_step(result, action, attempted):
     x, y = android.target(actions[action])
     if action == "skip_mic_test":
         return await skip_microphone(screen, attempted, (x, y))
+    reader = fast_reader.current.get()
+    stats = reader.timings if reader else {}
+    stats["setup_phase"] = "focus_" + action
     await android.verify_focus()
     attempted.add(screen)
-    await android.shell(f"input tap {x} {y}", 3)
+    stats["setup_phase"] = "tap_" + action
+    try:
+        await android.shell(f"input tap {x} {y}", 3)
+    except (TimeoutError, OSError, asyncio.IncompleteReadError):
+        if action not in ("skip_tour", "continue_ptt_tip"):
+            raise
+        # The input may already have landed. Never dispatch it again.
+        stats["setup_phase"] = "verify_" + action
+        if not await confirmed_transition(action):
+            raise
+        stats["setup_verified_after_timeout"] = action
     return {"attempted": action, "previous_screen": screen}
+
+
+async def confirmed_transition(action):
+    expected = {"dmr_directory", "network_directory"}
+    if action == "continue_ptt_tip":
+        expected.add("screen_tour")
+    previous = None
+    async with asyncio.timeout(9):
+        for _ in range(5):
+            await asyncio.sleep(.35)
+            try:
+                report = await inspect_screen()
+            except (TimeoutError, MissingHierarchy, asyncio.IncompleteReadError):
+                previous = None
+                continue
+            if report["application"] != "qso_one":
+                return False
+            name = report["screen"]
+            if name in expected and name == previous:
+                return True
+            if name not in expected | {"unknown", "hardware_ptt_tip", "screen_tour"}:
+                return False
+            previous = name
+    return False
+
+
 
 async def skip_microphone(screen, attempted, point):
     """Retry inspection only. A timeout after input never permits a second tap."""

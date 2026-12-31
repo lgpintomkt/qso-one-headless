@@ -236,6 +236,54 @@ class Inspection(unittest.IsolatedAsyncioTestCase):
             shell.assert_awaited_once_with("input tap 20 30", 3)
             self.assertEqual(reader.timings["tour_checks"], 2)
 
+    async def test_tour_transient_failures_refresh_before_input(self):
+        import fast_reader
+        reader = fast_reader.Reader({})
+        directory = dict(screen="dmr_directory", application="qso_one", actions=[])
+        tour = discovery.snapshot(self.page("Keep screen on", "Skip", "Next"))
+        attempted = {"hardware_ptt_tip"}
+        with patch("discovery.inspect_screen", side_effect=[
+                directory, directory, TimeoutError, tour, tour]), patch(
+                "android.verify_focus", side_effect=[TimeoutError, None]), patch(
+                "android.shell") as shell, patch("discovery.asyncio.sleep", new_callable=AsyncMock):
+            async with fast_reader.bind(reader, "onboarding"):
+                result = await discovery.next_setup("dmr", attempted)
+        self.assertEqual(result["attempted"], "skip_tour")
+        self.assertEqual(reader.timings["setup_rechecks"], 2)
+        shell.assert_awaited_once()
+
+    async def test_tour_tap_timeout_only_reconciles_with_fresh_reads(self):
+        tour = discovery.snapshot(self.page("Keep screen on", "Skip", "Next"))
+        directory = dict(screen="dmr_directory", application="qso_one", actions=[])
+        attempted = {"hardware_ptt_tip"}
+        with patch("discovery.inspect_screen", side_effect=[
+                tour, TimeoutError, directory, directory]), patch("android.verify_focus"), patch(
+                "android.shell", side_effect=TimeoutError) as shell, patch(
+                "discovery.asyncio.sleep", new_callable=AsyncMock):
+            result = await discovery.next_setup("dmr", attempted)
+        self.assertEqual(result["attempted"], "skip_tour")
+        shell.assert_awaited_once()
+
+    async def test_unconfirmed_tour_never_replays(self):
+        tour = discovery.snapshot(self.page("Keep screen on", "Skip", "Next"))
+        attempted = {"hardware_ptt_tip"}
+        with patch("discovery.inspect_screen", return_value=tour), patch(
+                "android.verify_focus"), patch("android.shell", side_effect=TimeoutError) as shell, patch(
+                "discovery.asyncio.sleep", new_callable=AsyncMock):
+            with self.assertRaises(TimeoutError):
+                await discovery.next_setup("dmr", attempted)
+            self.assertTrue((await discovery.next_setup("dmr", attempted))["already_attempted"])
+        shell.assert_awaited_once()
+
+    async def test_setup_retry_limits_and_focus_loss(self):
+        for error, count in [(TimeoutError, 3), (android.FocusLost, 1)]:
+            with patch("discovery.inspect_screen", side_effect=error) as inspect, patch(
+                    "android.shell") as shell, patch("discovery.asyncio.sleep", new_callable=AsyncMock):
+                with self.assertRaises(error):
+                    await discovery.next_setup("dmr", set())
+                self.assertEqual(inspect.await_count, count)
+                shell.assert_not_awaited()
+
     async def test_no_tour_wait_once(self):
         import fast_reader
         reader = fast_reader.Reader({})
