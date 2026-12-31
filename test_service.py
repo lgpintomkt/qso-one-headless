@@ -979,6 +979,44 @@ class StandbyTest(unittest.IsolatedAsyncioTestCase):
                     return data
                 await asyncio.sleep(.01)
 
+    async def test_station_owns_prewarm_before_client_request(self):
+        self.enterContext(patch("service.Path.is_socket", return_value=True))
+        self.enterContext(patch("android.shell"))
+        self.enterContext(patch("android.verify_licence_prompt"))
+        self.enterContext(patch("android.verify_focus"))
+        async with TestClient(TestServer(service.build(TOKEN, "/mock/manager", prewarm=True))) as client:
+            await asyncio.wait_for(self.started.wait(), 1)
+            async with asyncio.timeout(2):
+                while True:
+                    data = await (await client.get("/v1/station", headers=AUTH)).json()
+                    if data["standby"]["state"] == "ready":
+                        break
+                    await asyncio.sleep(.01)
+            self.assertFalse(data["busy"])
+            self.prepare.assert_awaited_once()
+
+    async def test_streamed_standby(self):
+        await self.enable()
+        self.assertTrue((await self.status_until("ready"))["streamed_standby"])
+        self.enterContext(patch.object(self.worker, "online", return_value=True))
+        async def hold(voice):
+            self.assertEqual(voice.display, "balanced")
+            await asyncio.Event().wait()
+        self.enterContext(patch("bridge.Voice.run", hold))
+        opts = dict(self.choices, audio="relay", display="balanced", require_standby=True)
+        for key in ("private", "licensed", "require_standby", "audio"):
+            invalid = opts.copy()
+            del invalid[key]
+            self.assertEqual((await self.client.post("/v1/sessions", headers=AUTH, json=invalid)).status, 409)
+        session = await self.create(**opts)
+        self.assertTrue(session["prewarmed"])
+        self.assertEqual(session["display"], "balanced")
+        await self.wait()
+        self.sign.assert_not_awaited()
+        self.assertEqual(self.prepare.await_count, 1)
+        async with self.client.ws_connect(self.path + "/control", headers=AUTH) as ws:
+            self.assertTrue((await ws.receive_json(timeout=1))["pointer"])
+
     async def test_initial_prompt_recovers_without_reboot(self):
         self.boot.clear()
         await self.enable()

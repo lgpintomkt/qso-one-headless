@@ -987,3 +987,18 @@ and successful stabilization. If the tap acknowledgement is lost, the
 backend can still verify the outcome from two fresh observations. It
 never repeats the tap. radio_ack_lost records this path when the reader
 is enabled. A 504 is unconfirmed and must not trigger automatic replay.
+
+## Streamed standby handoff (0.9.3)
+
+When GET /v1/station reports streamed_standby and standby.state ready,
+an authorized gateway may POST /v1/sessions with require_standby true,
+an explicit licensed true and private boolean, audio "relay" and display
+"balanced", "png", "economy", "fast" or "turbo". Omit ptt and defer_login.
+Use the normal /control and duplex /audio channels after ready. Leave
+login absent for manual sign-in on the streamed screen. Only provide a
+login pair after explicit operator authorization. The guest is the same
+one that waited at the licence prompt. No network or talkgroup is selected.
+
+With HEADLESS_PREWARM=1 the API enables and maintains standby at startup.
+It waits for the manager socket independently of HTTP traffic. A gateway
+only reads readiness. DELETE /v1/standby pauses it until PUT or restart.

@@ -17,7 +17,7 @@ import ptt
 import mic_test
 
 SOCKET = "/run/qso-one-headless/guest.sock"
-VERSION = "0.9.2"
+VERSION = "0.9.3"
 BOOT_SECONDS = int(os.getenv("HEADLESS_BOOT_SECONDS", "360"))
 if not 60 <= BOOT_SECONDS <= 900:
     raise ValueError("HEADLESS_BOOT_SECONDS must be between 60 and 900")
@@ -70,6 +70,7 @@ class Lease:
 
     def claim(self, options):
         self.options = options
+        self.display = options["display"]
         self.configure_voice()
         # Reset standby counters, retaining the state of this same pipe.
         for key in list(self.timings):
@@ -166,6 +167,8 @@ class Lease:
             self.notifications = status if status in ("command_ok", "disabled") else "unconfirmed"
         if self.prewarmed:
             await self.wait_for_operator()
+        if self.prewarmed and self.display != "off" and "login" in self.options:
+            await self.check_form()
         if self.options.get("defer_login"):
             await self.notify("Checking login form")
             await self.check_form()
@@ -252,6 +255,20 @@ class Station:
         self.standby_enabled = False
         self.closing = False
 
+    async def prewarm(self, app):
+        # Compose starts the HTTP container before the host guest manager.
+        self.standby_enabled = True
+        self.wait_for_manager()
+
+    def wait_for_manager(self):
+        self.retry = None
+        if not self.standby_enabled or self.closing:
+            return
+        if Path(self.socket).is_socket():
+            self.replenish()
+        else:
+            self.retry = asyncio.get_running_loop().call_later(1, self.wait_for_manager)
+
     def replenish(self):
         self.retry = None
         if self.standby_enabled and not self.closing and not self.current and not self.idle:
@@ -315,7 +332,7 @@ class Station:
     async def status(self, request):
         ptt_enabled = os.getenv("HEADLESS_PTT") == "1"
         return web.json_response(dict(
-            api_version="v1", standby=self.standby_status(), login_ready=bool(self.current and self.current.login_ready), version=VERSION, boot_seconds=BOOT_SECONDS, busy=self.current is not None,
+            api_version="v1", streamed_standby=True, standby=self.standby_status(), login_ready=bool(self.current and self.current.login_ready), version=VERSION, boot_seconds=BOOT_SECONDS, busy=self.current is not None,
             manager_socket=Path(self.socket).is_socket(),
             modes=["ephemeral"], channels=["control", "media", "events", "audio"] + (["ptt"] if ptt_enabled else []),
             bridge_online=self.worker.online(), display_profiles=["png", *bridge.PROFILES],
@@ -349,8 +366,11 @@ class Station:
         if data.get("require_standby") and not self.standby_enabled:
             raise web.HTTPConflict(text="Standby disabled")
         if self.standby_enabled:
-            if self.standby_status()["state"] != "ready" or not data.get("defer_login"):
-                raise web.HTTPConflict(text="Operator standby unavailable or deferred login required")
+            stream = (data.get("require_standby") and data.get("display") in ("png", *bridge.PROFILES)
+                      and data.get("audio") == "relay" and not data.get("ptt")
+                      and data.get("licensed") and "private" in data)
+            if self.standby_status()["state"] != "ready" or not (stream or data.get("defer_login")):
+                raise web.HTTPConflict(text="Operator standby unavailable or invalid claim")
             # Validate and transfer ownership without yielding.
             self.idle.claim(data)
             self.current, self.idle = self.idle, None
@@ -591,7 +611,7 @@ class Station:
         return ws
 
 
-def build(token, socket=SOCKET, ttl=60, *, worker=None, serve_worker=False, dmr=False):
+def build(token, socket=SOCKET, ttl=60, *, worker=None, serve_worker=False, dmr=False, prewarm=False):
     if token != token.strip() or not token.isascii() or not token.isprintable() or len(token.strip()) < 32:
         raise ValueError("Set HEADLESS_TOKEN to a random secret of at least 32 characters")
 
@@ -611,6 +631,8 @@ def build(token, socket=SOCKET, ttl=60, *, worker=None, serve_worker=False, dmr=
         station.worker = worker
     if serve_worker:
         app.cleanup_ctx.append(station.worker.local_server)
+    if prewarm:
+        app.on_startup.append(station.prewarm)
     app.on_shutdown.append(station.shutdown)
     for route in ("health", "station", "capabilities"):
         app.router.add_get("/v1/" + route, station.status)
@@ -632,5 +654,6 @@ def build(token, socket=SOCKET, ttl=60, *, worker=None, serve_worker=False, dmr=
 
 if __name__ == "__main__":
     web.run_app(build(os.environ["HEADLESS_TOKEN"], serve_worker=True,
+                      prewarm=os.getenv("HEADLESS_PREWARM") == "1",
                       dmr=os.getenv("HEADLESS_DMR") == "1"), access_log=None,
                 host=os.getenv("HEADLESS_BIND", "127.0.0.1"), port=8787)
