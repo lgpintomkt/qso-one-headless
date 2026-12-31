@@ -172,9 +172,10 @@ async def tap(point):
         raise radio.Rejected("target_unavailable")
     await android.verify_focus()
     try:
-        await android.shell("input tap %d %d" % point, 3)
+        output = await android.shell("input tap %d %d" % point, 3)
+        return "output" if output else "sent"
     except (TimeoutError, OSError, asyncio.IncompleteReadError):
-        pass  # Verification only. Never replay a tap.
+        return "uncertain"  # Verification only after transport failure.
 
 
 async def select(network, trace=None):
@@ -211,11 +212,23 @@ async def select(network, trace=None):
         return inspect(tree, network, info=info)
 
     attempted = set()
-    previous = None
+    previous = retry_view = None
+    unchanged = 0
+    opens = 0
+    saw_picker = False
     for _ in range(18):
         view = await snapshot()
+        saw_picker |= view.state in ("picker", "scroll")
+        if retry_view is not None:
+            if view != retry_view:
+                retry_view = None  # Any transition permanently cancels recovery.
+            else:
+                unchanged += 1
         if trace is not None:
-            event = dict(info, state=view.state, current=view.network, target=bool(view.point))
+            event = dict(info, requested=network, state=view.state, current=view.network,
+                         target=bool(view.point), opens=opens)
+            if view.state == "switch":
+                event["switch_point"] = view.point
             if not trace or event != trace[-1]:
                 trace.append(event)
                 del trace[:-20]
@@ -235,16 +248,28 @@ async def select(network, trace=None):
                 previous = None
                 await asyncio.sleep(.6)
                 continue
-            if view.state in ("switch", "picker") and view.state not in attempted:
+            # The first menu tap may be consumed while the directory settles.
+            # Only reopen a stable selector. Never repeat a picker or radio action.
+            reopen = retry_view is not None and unchanged >= 4
+            if view.state in ("switch", "picker") and (view.state not in attempted or reopen):
                 if not view.point:
                     raise radio.Rejected("network_not_visible")
                 attempted.add(view.state)
-                await tap(view.point)
+                outcome = await tap(view.point)
+                if trace is not None:
+                    trace[-1]["tap"] = outcome
+                if view.state == "switch":
+                    opens += 1
+                    retry_view = view if opens == 1 and outcome == "sent" and not saw_picker else None
                 previous = None
                 await asyncio.sleep(.35)
                 continue
         previous = view
         await asyncio.sleep(.25)
+    if not saw_picker and opens:
+        raise radio.Rejected("network_picker_not_observed")
+    if not saw_picker and previous and previous.state == "switch":
+        raise radio.Rejected("network_selector_unstable")
     raise radio.Rejected("network_selection_unconfirmed")
 
 

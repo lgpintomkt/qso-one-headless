@@ -112,6 +112,30 @@ class Networks(unittest.IsolatedAsyncioTestCase):
                          ["select", "connect", "state", "hangup"]*3)
         self.assertEqual([x.args[0].group for x in handler.await_args_list], [9, "123", 9])
 
+    async def test_echo_return_consumed_menu_tap(self):
+        menu = test_discovery.Inspection().menu("Networks", ["DMR", "EchoLink"])
+        echo = directory("echolink")
+        self.shell.return_value = ""
+        self.dump.side_effect = [echo]*6 + [menu]*2 + [self.xml]*2
+        trace = []
+        self.assertEqual((await api.select("dmr", trace))["network"], "dmr")
+        self.assertEqual([e["state"] for e in trace if "tap" in e], ["switch", "switch", "picker"])
+        self.assertEqual(self.shell.await_count, 3)
+
+    async def test_bounded_menu_recovery(self):
+        echo = directory("echolink")
+        menu = test_discovery.Inspection().menu("Networks", ["DMR", "EchoLink"])
+        for dumps, failure, taps in (([echo]*18, None, 2), ([echo]*18, TimeoutError, 1),
+                                     ([echo]*2 + [menu]*16, None, 2),
+                                     ([echo]*2 + [directory("ysf")]*16, None, 1)):
+            self.shell.reset_mock()
+            self.shell.return_value = ""
+            self.shell.side_effect = failure
+            self.dump.side_effect = dumps
+            with self.assertRaises(radio.Rejected):
+                await api.select("dmr")
+            self.assertEqual(self.shell.await_count, taps)
+
     async def test_split_selector_round_trip(self):
         menu = test_discovery.Inspection().menu("Networks", ["DMR", "EchoLink"])
         field = node("Search").replace("widget.View", "widget.EditText")

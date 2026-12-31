@@ -18,6 +18,8 @@ async def request(session, operation, network, destination=None):
         reason = (error.headers or {}).get("X-Radio-Conflict", "")
         code = {
             "network_setup_required": "NETWORK_SETUP_REQUIRED",
+            "network_picker_not_observed": "NETWORK_PICKER_NOT_OBSERVED",
+            "network_selector_unstable": "NETWORK_SELECTOR_UNSTABLE",
             "network_selection_unconfirmed": "NETWORK_SELECTION_UNCONFIRMED",
             "network_not_visible": "NETWORK_NOT_VISIBLE",
             "destination_unavailable": "DESTINATION_UNAVAILABLE",
