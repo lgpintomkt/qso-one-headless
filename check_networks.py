@@ -44,7 +44,7 @@ async def verify(call, report, stage):
         report["ptt_cancelled"] = True
 
 
-async def run(targets, private, login):
+async def run(targets, private, login, via_dmr=False):
     token = os.environ["HEADLESS_TOKEN"]
     async def credentials():
         return list(login)
@@ -81,7 +81,8 @@ async def run(targets, private, login):
             async with asyncio.timeout(360):
                 await serve_network(BASE, token, network=network, destination=dest,
                                     private=private, licensed=True, credentials=credentials,
-                                    handler=handler if dest else None, progress=stage)
+                                    handler=handler if dest else None, progress=stage,
+                                    diagnostics=result, via_dmr=via_dmr)
             stage("release")
             if (await overview(BASE, token))["busy"]:
                 raise RadioFailure("RELEASE_UNCONFIRMED", "release")
@@ -104,6 +105,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--network", choices=KINDS, action="append")
     parser.add_argument("--directories", action="store_true")
+    parser.add_argument("--via-dmr", action="store_true", help="Onboard via DMR, then switch in Networks")
     args = parser.parse_args()
     targets = dict.fromkeys(args.network or MAIN)
     if not args.directories:
@@ -123,7 +125,7 @@ def main():
         return 2
     login = [input("QSO One email: ").strip(), getpass("Password: ")]
     try:
-        return asyncio.run(run(targets, choice == "y", login))
+        return asyncio.run(run(targets, choice == "y", login, args.via_dmr))
     finally:
         login.clear()
 

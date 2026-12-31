@@ -18,6 +18,7 @@ async def request(session, operation, network, destination=None):
         reason = (error.headers or {}).get("X-Radio-Conflict", "")
         code = {
             "network_setup_required": "NETWORK_SETUP_REQUIRED",
+            "network_selection_unconfirmed": "NETWORK_SELECTION_UNCONFIRMED",
             "network_not_visible": "NETWORK_NOT_VISIBLE",
             "destination_unavailable": "DESTINATION_UNAVAILABLE",
             "group_not_visible": "DESTINATION_UNAVAILABLE",
@@ -50,7 +51,7 @@ class NetworkCall:
 
 
 async def serve_network(base, token, *, network, destination, credentials, licensed,
-                        private, handler, progress=None):
+                        private, handler, progress=None, diagnostics=None, via_dmr=False):
     """None destination + None handler only verifies the directory. No automatic retry."""
     if network not in KINDS or licensed is not True or type(private) is not bool:
         raise ValueError("Check network and operator choices")
@@ -74,25 +75,43 @@ async def serve_network(base, token, *, network, destination, credentials, licen
             while not status["audio_ready"]:
                 await asyncio.sleep(.5)
                 status = await session.status()
-        emit("onboarding")
-        setup = await session.finish_setup(network, fast=True, skip_mic=True)
-        if setup.get("picker_status") == "missing" and network != "dmr":
-            # Some releases offer fewer cards than the Networks menu.
-            setup = await session.finish_setup("dmr", fast=True, skip_mic=True)
-        if setup["screen"] in ("network_registration", "login"):
-            raise RadioFailure("NETWORK_SETUP_REQUIRED", "Complete network setup")
-        if setup["screen"] not in ("unknown", "dmr_directory", "network_directory"):
-            raise RadioFailure("SETUP_INCOMPLETE", "Directory unavailable")
-        emit("select")
         try:
-            selected = await request(session, "select", network)
-        except RadioFailure as exc:
-            if exc.code != "OVERLAY" or "skip_tour" in setup.get("attempted", ()):
-                raise
-            await session.dismiss_tour()
-            selected = await request(session, "select", network)
-        if selected != {"network": network, "connection": "disconnected"}:
-            raise RadioFailure("NETWORK_UNVERIFIED", "Unexpected directory")
+            emit("onboarding")
+            def record(**step):
+                if diagnostics is not None:
+                    diagnostics.setdefault("steps", []).append(step)
+
+            initial = "dmr" if via_dmr else network
+            setup = await session.finish_setup(initial, fast=True, skip_mic=True, on_step=record)
+            if setup.get("picker_status") == "missing" and initial != "dmr":
+                # Some releases offer fewer cards than the Networks menu.
+                setup = await session.finish_setup("dmr", fast=True, skip_mic=True, on_step=record)
+            if diagnostics is not None:
+                diagnostics["setup_screen"] = setup["screen"]
+            if setup["screen"] in ("network_registration", "login"):
+                raise RadioFailure("NETWORK_SETUP_REQUIRED", "Complete network setup")
+            if setup["screen"] not in ("unknown", "dmr_directory", "network_directory"):
+                raise RadioFailure("SETUP_INCOMPLETE", "Directory unavailable")
+            emit("select")
+            try:
+                selected = await request(session, "select", network)
+            except RadioFailure as exc:
+                if exc.code != "OVERLAY" or "skip_tour" in setup.get("attempted", ()):
+                    raise
+                await session.dismiss_tour()
+                selected = await request(session, "select", network)
+            if selected != {"network": network, "connection": "disconnected"}:
+                raise RadioFailure("NETWORK_UNVERIFIED", "Unexpected directory")
+        finally:
+            if diagnostics is not None:
+                try:
+                    timings = (await session.status())["timings"]
+                    for key in ("network_trace", "picker_status", "setup_phase", "reader_error",
+                                "fast_reads", "legacy_reads"):
+                        if key in timings:
+                            diagnostics[key] = timings[key]
+                except Exception:
+                    diagnostics["trace_unavailable"] = True
         if not route:
             return
         emit("connect")

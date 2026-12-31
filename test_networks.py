@@ -58,6 +58,40 @@ class Networks(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await api.operate(route, "hangup"))["connection"], "disconnected")
         self.assertEqual(self.shell.await_count, 3)
 
+    async def test_via_dmr_diagnostics(self):
+        import network_client as sdk
+        caps = dict(network_api=True, radio_routes=[dict(network="echolink")],
+                    busy=False, standby=dict(state="ready"), bridge_online=True)
+        station = MagicMock()
+        session = AsyncMock()
+        station.return_value.__aenter__.return_value = session
+        session.ready.return_value = {"audio_ready": True}
+        session.finish_setup.return_value = {"screen": "dmr_directory"}
+        session.status.return_value = {"timings": {"network_trace": ["switch"], "other": "private"}}
+        session.radio.side_effect = sdk.RadioFailure("NETWORK_NOT_VISIBLE", "select")
+        report = {}
+        with patch.object(sdk, "station", station), patch.object(sdk, "overview", return_value=caps):
+            with self.assertRaises(sdk.RadioFailure):
+                await sdk.serve_network("local", "token", network="echolink", destination=None,
+                                        handler=None, credentials=AsyncMock(), licensed=True,
+                                        private=True, via_dmr=True, diagnostics=report)
+        self.assertEqual(session.finish_setup.await_args.args, ("dmr",))
+        session.radio.assert_awaited_once_with("select", "echolink", None)
+        self.assertEqual(report, {"setup_screen": "dmr_directory", "network_trace": ["switch"]})
+
+    async def test_switch_from_dmr(self):
+        for name in DEST.keys() - {"dmr"}:
+            with self.subTest(network=name):
+                self.shell.reset_mock()
+                menu = test_discovery.Inspection().menu("Networks", list(DEST))
+                self.dump.side_effect = [self.xml]*2 + [menu]*2 + [directory(name)]*2
+                trace = []
+                result = await api.select(name, trace)
+                self.assertEqual(result["network"], name)
+                self.assertEqual(self.shell.await_count, 2)
+                self.assertEqual([x["state"] for x in trace], ["switch", "picker", "directory"])
+                self.assertNotIn("268401", str(trace))
+
     async def test_clipped_menu(self):
         menu = test_discovery.Inspection().menu("Networks", ["DMR", "NXDN", "M17"])
         menu = menu.replace('class="android.widget.ScrollView"',

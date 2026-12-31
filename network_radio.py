@@ -137,10 +137,16 @@ async def tap(point):
         pass  # Verification only. Never replay a tap.
 
 
-async def select(network):
+async def select(network, trace=None):
+    info = {}
     async def snapshot():
         xml = await read()
         report = discovery.snapshot(xml)
+        controls = report["controls"]
+        info.update(screen=report["screen"], visible=report["visible_networks"],
+                    fields=sum(n["class"] == "EditText" for n in controls),
+                    buttons=sum(n["class"] == "Button" for n in controls),
+                    switches=sum("switch network" in label(n) for n in radio.parse_dump(xml).iter("node")))
         if report["screen"] == "network_picker":
             controls = report["controls"]
             rows = discovery.menu_rows(controls, "network_picker")
@@ -166,6 +172,11 @@ async def select(network):
     previous = None
     for _ in range(18):
         view = await snapshot()
+        if trace is not None:
+            event = dict(info, state=view.state, current=view.network, target=bool(view.point))
+            if not trace or event != trace[-1]:
+                trace.append(event)
+                del trace[:-20]
         if view == previous:
             if view.state == "directory":
                 return {"network": network, "connection": "disconnected"}

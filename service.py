@@ -550,7 +550,8 @@ class Station:
                         if operation in ("select", "connect") and lease.route:
                             raise radio.Rejected("already_connected")
                         if operation == "select":
-                            return web.json_response(await network_radio.select(network))
+                            trace = lease.timings.setdefault("network_trace", [])
+                            return web.json_response(await network_radio.select(network, trace))
                         if operation != "connect" and lease.route != route:
                             raise radio.Rejected("destination_changed")
                         result = await network_radio.operate(route, operation)
