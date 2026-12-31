@@ -382,6 +382,42 @@ class ConnectRows(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(read.await_count, 5)
         self.shell.assert_not_awaited()
 
+    async def test_move_after_unrelated_change_settles_on_new_point(self):
+        import fast_reader
+        reader = fast_reader.Reader({})
+        old = radio.inspect(self.xml)
+        old.visible += (9,)
+        fresh = radio.inspect(self.xml.replace("757", "759").replace("827", "829"))
+        self.assertEqual(fresh.targets[268401], (606, 794))
+        active = radio.inspect(ptt_panel())
+        with patch("radio.observe", side_effect=[old, radio.inspect(self.xml), fresh, fresh,
+                                                fresh, active, active]) as read:
+            async with fast_reader.bind(reader, "connect"):
+                self.assertEqual((await radio.change(268401)).talkgroup, 268401)
+            self.assertEqual(read.await_count, 7)
+        self.shell.assert_awaited_once_with("input tap 606 794", 3)
+        self.assertEqual(reader.timings["connect_settled"], 1)
+
+    async def test_moving_forever_and_disappearing_never_tap(self):
+        import fast_reader
+        a = radio.inspect(self.xml)
+        b = radio.inspect(self.xml.replace("757", "759").replace("827", "829"))
+        for frames, reason in (([a,b]*4, "target_moved"),
+                               ([a,b,b,radio.Screen("dmr_directory")], "screen_changed"),
+                               ([a,b,b,radio.Screen("screen_tour")], "tour_visible")):
+            with patch("radio.observe", side_effect=frames):
+                async with fast_reader.bind(fast_reader.Reader({}), "connect"):
+                    with self.assertRaisesRegex(radio.Rejected, reason):
+                        await radio.change(268401)
+        self.shell.assert_not_awaited()
+
+    async def test_lost_connect_ack_requires_two_confirmations(self):
+        self.dump.side_effect = [self.xml]*2 + [ptt_panel()]*2
+        self.shell.side_effect = TimeoutError
+        self.assertEqual((await radio.change(268401)).talkgroup, 268401)
+        self.assertEqual(self.dump.await_count, 4)
+        self.shell.assert_awaited_once()
+
     async def test_target_moved(self):
         self.dump.side_effect = [self.xml, self.xml.replace("757", "759").replace("827", "829")]
         with self.assertRaises(radio.Rejected):

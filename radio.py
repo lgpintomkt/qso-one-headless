@@ -384,23 +384,42 @@ async def change(destination, *, expected_group=None):
         await asyncio.sleep(.25)
     second = await observe()
     if destination is not None:
-        for attempt in range(4):
+        # During live activity the rows can change height. Discard old
+        # coordinates on movement. Every observation must independently
+        # resolve the same unique group in an unobstructed directory.
+        deadline = asyncio.get_running_loop().time() + 8
+        moved = False
+        stable = 1
+        attempt = 0
+        while True:
             if "screen_tour" in (first.name, second.name):
                 raise Rejected("tour_visible")
             if first == second:
-                break
-            # A change in *other* rows may resolve. Never chase a moved
-            # antenna, changed provider, different call type or popup.
-            if not all(s.name == "dmr_directory" and s.provider_status == "on"
-                       and s.call_type == "group" and destination in s.targets for s in (first, second)):
-                raise Rejected("screen_changed")
-            if first.targets[destination] != second.targets[destination]:
-                raise Rejected("target_moved")
-            if attempt == 3 or not reader or reader.disabled:
-                raise Rejected("directory_unstable")
+                stable += 1
+                if not moved or stable >= 3:
+                    break
+            else:
+                stable = 1
+                if not all(s.name == "dmr_directory" and s.provider_status == "on"
+                           and s.call_type == "group" and destination in s.targets
+                           and s.talkgroup is None for s in (first, second)):
+                    raise Rejected("screen_changed")
+                if first.targets[destination] != second.targets[destination]:
+                    moved = True
+                    if reader:
+                        stats = reader.timings
+                        stats["connect_moves"] = stats.get("connect_moves", 0) + 1
+            if (not reader or reader.disabled or attempt >= (6 if moved else 3)
+                    or asyncio.get_running_loop().time() + .35 >= deadline):
+                raise Rejected("target_moved" if moved else "directory_unstable")
             await asyncio.sleep(.35)
+            attempt += 1
             reader.timings["connect_rechecks"] = reader.timings.get("connect_rechecks", 0) + 1
             first, second = second, await observe()
+            if reader.disabled or asyncio.get_running_loop().time() >= deadline:
+                raise Rejected("target_moved" if moved else "directory_unstable")
+        if moved:
+            stats["connect_settled"] = stats.get("connect_settled", 0) + 1
     if expected_group is not None and (second.talkgroup != expected_group or
                                        second.call_type != "group" or second.provider_status != "on"):
         raise Rejected("talkgroup_changed")
@@ -422,7 +441,13 @@ async def change(destination, *, expected_group=None):
     x, y = second.targets[key]
     await android.verify_focus()
     try:
-        await android.shell(f"input tap {x} {y}", 3)
+        try:
+            await android.shell(f"input tap {x} {y}", 3)
+        except (TimeoutError, OSError, asyncio.IncompleteReadError):
+            # Input may have reached Android. Only verify the resulting
+            # screen from here, never repeat a connect or hangup tap.
+            if reader:
+                reader.timings["radio_ack_lost"] = True
         hits = 0
         returned = 0
         # Fast reads can spend all five observations inside one animation.

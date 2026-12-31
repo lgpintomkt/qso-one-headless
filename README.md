@@ -21,6 +21,9 @@ Clients can request screen frames and send touch and keyboard input.
 
 ## HAMNET Relay integration
 
+See [the v1 gateway guide](HAMNET.md) for the 0.9.0 headless DMR client,
+standby claims, RX, PTT and disconnect handling.
+
 [HAMNET Relay](https://github.com/lgpintomkt/hamnet-relay) is the first integration target. Headless manages the Android device, QSO One sessions and audio. Relay handles operator access and the browser interface.
 
 Other clients, including custom radio terminals, can use the Headless API directly.

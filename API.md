@@ -853,7 +853,7 @@ through POST /onboarding with `{"action":"skip_tour"}`. The server
 rechecks the screen before input. A tour that arrives during POST /connect
 blocks the connection. Do not retry the connection automatically.
 
-Fast connection preflight separates its first pair of observations by
+In 0.8.1 through 0.8.8, fast connection preflight separates its first pair of observations by
 250 ms. If unrelated directory rows change while the provider, group mode
 and requested target stay valid and its coordinates remain identical,
 the backend can make up to three further observations at 350 ms intervals.
@@ -964,3 +964,26 @@ calibration clip and never keys PTT. Continue the same onboarding requests
 to check for an explicit skip. The client reports start_to_skip_s from
 Start acknowledgement to Skip acknowledgement. It stops if Skip never
 appears. Use the existing ready_to_connected_s to compare total latency.
+
+
+## Gateway release candidate (0.9.0)
+
+See [HAMNET.md](HAMNET.md) for the end-to-end gateway contract.
+GET /v1/station includes api_version v1. The optional boolean
+require_standby on session creation prevents a cold boot if standby
+has been disabled between a readiness check and the claim.
+
+The following supersedes the moving-target rule from 0.8.1. On a
+verified BrandMeister group directory, the fast reader discards old
+coordinates when a unique target moves. It requires three consecutive
+matching directory observations after movement. Up to six extra reads
+are allowed within eight seconds after the initial pair. Unrelated row
+changes alone retain the three-recheck limit. A missing or ambiguous
+target, overlay, provider change, call type change, failed focus check
+or loss of the fast reader during stabilization prevents the tap.
+
+The timings counters connect_moves and connect_settled record movement
+and successful stabilization. If the tap acknowledgement is lost, the
+backend can still verify the outcome from two fresh observations. It
+never repeats the tap. radio_ack_lost records this path when the reader
+is enabled. A 504 is unconfirmed and must not trigger automatic replay.

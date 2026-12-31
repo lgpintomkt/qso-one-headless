@@ -17,7 +17,7 @@ import ptt
 import mic_test
 
 SOCKET = "/run/qso-one-headless/guest.sock"
-VERSION = "0.8.8"
+VERSION = "0.9.0"
 BOOT_SECONDS = int(os.getenv("HEADLESS_BOOT_SECONDS", "360"))
 if not 60 <= BOOT_SECONDS <= 900:
     raise ValueError("HEADLESS_BOOT_SECONDS must be between 60 and 900")
@@ -315,7 +315,7 @@ class Station:
     async def status(self, request):
         ptt_enabled = os.getenv("HEADLESS_PTT") == "1"
         return web.json_response(dict(
-            standby=self.standby_status(), login_ready=bool(self.current and self.current.login_ready), version=VERSION, boot_seconds=BOOT_SECONDS, busy=self.current is not None,
+            api_version="v1", standby=self.standby_status(), login_ready=bool(self.current and self.current.login_ready), version=VERSION, boot_seconds=BOOT_SECONDS, busy=self.current is not None,
             manager_socket=Path(self.socket).is_socket(),
             modes=["ephemeral"], channels=["control", "media", "events", "audio"] + (["ptt"] if ptt_enabled else []),
             bridge_online=self.worker.online(), display_profiles=["png", *bridge.PROFILES],
@@ -328,9 +328,9 @@ class Station:
             data = await request.json() if request.can_read_body else {}
         except (ValueError, web.HTTPBadRequest):
             raise web.HTTPBadRequest(text="Invalid JSON")
-        if (not isinstance(data, dict) or set(data) - {"mode", "licensed", "private", "login", "display", "audio", "ptt", "defer_login"}
+        if (not isinstance(data, dict) or set(data) - {"mode", "licensed", "private", "login", "display", "audio", "ptt", "defer_login", "require_standby"}
                 or data.get("mode", "ephemeral") != "ephemeral"
-                or any(type(data[k]) is not bool for k in ("licensed", "private", "ptt", "defer_login") if k in data)):
+                or any(type(data[k]) is not bool for k in ("licensed", "private", "ptt", "defer_login", "require_standby") if k in data)):
             raise web.HTTPBadRequest(text="Invalid session options")
         if (data.get("display", "png") not in ("png", "off", *bridge.PROFILES)
                 or data.get("audio", "relay") not in bridge.FORMATS):
@@ -346,6 +346,8 @@ class Station:
             raise web.HTTPBadRequest(text="Invalid login options")
         if self.current or self.closing or (self.idle and self.idle.stop.is_set()):
             raise web.HTTPConflict(text="Station busy")
+        if data.get("require_standby") and not self.standby_enabled:
+            raise web.HTTPConflict(text="Standby disabled")
         if self.standby_enabled:
             if self.standby_status()["state"] != "ready" or not data.get("defer_login"):
                 raise web.HTTPConflict(text="Operator standby unavailable or deferred login required")

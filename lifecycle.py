@@ -1,4 +1,4 @@
-"""API-only BrandMeister acceptance run. No Android access or transmit commands."""
+"""Shared BrandMeister lifecycle. The command-line acceptance run never transmits."""
 import asyncio
 from contextlib import AsyncExitStack, asynccontextmanager
 import json
@@ -28,15 +28,20 @@ def connected(state, group):
             and state.get("talkgroup") == group)
 
 
-async def receive(ws, sample):
+async def receive(ws, sample, queue=None):
     while True:
         packet = await ws.receive_bytes(timeout=6)
         require(len(packet) == 320, "Invalid Relay packet")
         sample["packets"] += 1
         sample["nonzero"] |= any(packet)
+        if queue is not None:
+            if queue.full():
+                queue.get_nowait()
+                sample["rx_dropped"] = sample.get("rx_dropped", 0) + 1
+            queue.put_nowait(packet)
 
 
-async def check_call(session, group, emit, station_ready):
+async def check_call(session, group, emit, station_ready, on_connected=None):
     sample = {"packets": 0, "nonzero": False}
     reader = None
     async with AsyncExitStack() as stack:
@@ -47,25 +52,40 @@ async def check_call(session, group, emit, station_ready):
                  under_30s=elapsed < 30)
             audio = await stack.enter_async_context(session.channel("audio"))
             require(await audio.receive_str(timeout=55) == "ready", "RX channel unavailable")
-            reader = asyncio.create_task(receive(audio, sample))
-            async with asyncio.timeout(12):
-                while sample["packets"] < 50:
-                    if reader.done():
+            if on_connected is not None:
+                # A bounded live queue avoids replaying stale audio to a slow client.
+                queue = asyncio.Queue(maxsize=5)
+                reader = asyncio.create_task(receive(audio, sample, queue))
+                handler = asyncio.create_task(on_connected(session, queue))
+                try:
+                    done, _ = await asyncio.wait((reader, handler), return_when=asyncio.FIRST_COMPLETED)
+                    if reader in done:
                         reader.result()
-                    await asyncio.sleep(.1)
-            emit("RX verified", **sample)
-            async with session.ptt(group) as socket:
-                reply = await socket.receive_json(timeout=47)
-                if not reply.get("ready") or reply.get("talkgroup") != group:
-                    emit("PTT unavailable", reason=reply.get("reason", reply.get("result")))
-                    raise CheckFailure("PTT preflight did not pass")
-                # Never echo the nonce or send a press or microphone frame.
-                await socket.send_json({"cancel": True})
-                require((await socket.receive_json(timeout=4)).get("result") == "cancelled",
-                        "PTT cancellation unconfirmed")
-            emit("PTT readiness verified", transmitted=False)
-            if reader.done():
-                reader.result()
+                        raise CheckFailure("RX stream ended")
+                    handler.result()
+                finally:
+                    handler.cancel()
+                    await asyncio.gather(handler, return_exceptions=True)
+            else:
+                reader = asyncio.create_task(receive(audio, sample))
+                async with asyncio.timeout(12):
+                    while sample["packets"] < 50:
+                        if reader.done():
+                            reader.result()
+                        await asyncio.sleep(.1)
+                emit("RX verified", **sample)
+                async with session.ptt(group) as socket:
+                    reply = await socket.receive_json(timeout=47)
+                    if not reply.get("ready") or reply.get("talkgroup") != group:
+                        emit("PTT unavailable", reason=reply.get("reason", reply.get("result")))
+                        raise CheckFailure("PTT preflight did not pass")
+                    # Never echo the nonce or send a press or microphone frame.
+                    await socket.send_json({"cancel": True})
+                    require((await socket.receive_json(timeout=4)).get("result") == "cancelled",
+                            "PTT cancellation unconfirmed")
+                emit("PTT readiness verified", transmitted=False)
+                if reader.done():
+                    reader.result()
         finally:
             # Keep draining RX through hangup. Closing audio ends the lease.
             try:
@@ -123,7 +143,8 @@ async def report_reader(session, emit):
             emit("Reader summary", timings=status.get("timings", {}))
 
 
-async def exercise(base, token, *, login, licensed, private, recording, group=268401, emit=report, input_reader=None, skip_mic=False, start_mic=False):
+async def exercise(base, token, *, login, licensed, private, recording, group=268401, emit=report, input_reader=None, skip_mic=False, start_mic=False,
+                   credentials=None, on_connected=None):
     """The caller supplies a mutable buffer and grants exclusive use of it."""
     require(isinstance(recording, bytearray), "Expected a mutable recording")
     try:
@@ -139,10 +160,22 @@ async def exercise(base, token, *, login, licensed, private, recording, group=26
         require(all(caps.get(key) for key in ("experimental_dmr", "experimental_ptt", "microphone_test")),
                 "Missing station capabilities")
         emit("Starting display-off session", version=caps["version"])
-        options = dict(defer_login=True) if input_reader else dict(login=login)
+        if on_connected is not None:
+            require(caps.get("api_version") == "v1" and caps["standby"]["state"] == "ready",
+                    "Warm standby required")
+            require(credentials is not None and input_reader is None, "Deferred credentials required")
+            options = dict(defer_login=True, require_standby=True)
+        else:
+            options = dict(defer_login=True) if input_reader else dict(login=login)
         async with station(base, token, display="off", audio="relay", ptt=True,
                            licensed=licensed, private=private, **options) as session, report_reader(session, emit):
-            if input_reader:
+            if on_connected is not None:
+                await session.wait_login()
+                emit("Login form ready")
+                async with asyncio.timeout(60):
+                    await session.login(await credentials())
+                emit("Login submitted")
+            elif input_reader:
                 try:
                     await session.wait_login()
                 except RuntimeError:
@@ -214,8 +247,9 @@ async def exercise(base, token, *, login, licensed, private, recording, group=26
             emit("Connecting", group=group)
             result = await session.connect_dmr(group)
             require(connected(result, group), "Unexpected connection response")
-            sample = await check_call(session, group, emit, station_ready)
-        require(not (await overview(base, token))["busy"], "Station still occupied")
+            sample = await check_call(session, group, emit, station_ready, on_connected)
+        if on_connected is None:
+            require(not (await overview(base, token))["busy"], "Station still occupied")
         emit("Station released", **sample)
         return sample
     finally:

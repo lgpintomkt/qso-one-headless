@@ -2,7 +2,7 @@ FROM python:3.12-slim
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY service.py transport.py bridge.py ptt.py mic_test.py radio.py android.py discovery.py console.py console.html client.py lifecycle.py check_station.py ./
+COPY service.py transport.py bridge.py ptt.py mic_test.py radio.py android.py discovery.py console.py console.html client.py lifecycle.py check_station.py hamnet_dmr.py ./
 COPY reader/ ./reader/
 COPY fast_reader.py ./
 COPY worker/bridge.html worker/bridge.js worker/codec.js ./worker/

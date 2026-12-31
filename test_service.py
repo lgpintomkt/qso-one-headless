@@ -97,7 +97,7 @@ class StationTest(unittest.IsolatedAsyncioTestCase):
                                  "HTTP 409 at mic-test screen_changed frames=0")
                 self.command.assert_not_awaited()
 
-    async def lifecycle_case(self, *, blocked=False, absent=False, deferred=False, standby=False, quick=False):
+    async def lifecycle_case(self, *, blocked=False, absent=False, deferred=False, standby=False, quick=False, gateway=False):
         import lifecycle
         import radio
         from test_mic_test import page
@@ -162,16 +162,34 @@ class StationTest(unittest.IsolatedAsyncioTestCase):
                         while (await (await self.client.get("/v1/station", headers=AUTH)).json())["standby"]["state"] != "ready":
                             await asyncio.sleep(.01)
                 reader = lambda private: (["email", "password"], lambda: self.fail("read clip") if quick else clip)
-            run = lifecycle.exercise(str(self.client.make_url("/")).rstrip("/"), TOKEN,
-                                     login=["email", "password"], licensed=True, private=True,
-                                     recording=clip, input_reader=reader, skip_mic=quick, emit=emit)
+            if gateway:
+                import hamnet_dmr
+                async def handler(call):
+                    self.assertEqual(call.group, 268401)
+                    self.assertEqual(len(await call.receive()), 320)
+                    async with call.ptt() as channel:
+                        self.assertEqual((await channel.receive_json())["talkgroup"], 268401)
+                        await channel.send_json({"cancel": True})
+                        self.assertEqual((await channel.receive_json())["result"], "cancelled")
+                    stages.append("PTT readiness verified")
+                base = str(self.client.make_url("/"))
+                self.assertEqual((await hamnet_dmr.standby(base, TOKEN))["standby"]["state"], "ready")
+                credentials = AsyncMock(return_value=["email", "password"])
+                run = hamnet_dmr.serve_dmr(base, TOKEN, licensed=True, private=True, group=268401,
+                                           credentials=credentials, handler=handler, progress=emit)
+            else:
+                run = lifecycle.exercise(str(self.client.make_url("/")).rstrip("/"), TOKEN,
+                                         login=["email", "password"], licensed=True, private=True,
+                                         recording=clip, input_reader=reader, skip_mic=quick, emit=emit)
             if absent or blocked:
                 with self.assertRaises(ExceptionGroup) as error:
                     await run
                 self.assertIn("connectable" if absent else "preflight", lifecycle.cause(error.exception))
             else:
                 sample = await run
-                self.assertGreaterEqual(sample["packets"], 50)
+                if gateway:
+                    credentials.assert_awaited_once()
+                self.assertGreaterEqual(sample["packets"], 1 if gateway else 50)
                 self.assertFalse(sample["nonzero"])
                 self.assertIn("PTT readiness verified", stages)
                 self.assertGreater(verified["ready_to_connected_s"], 0)
@@ -191,6 +209,18 @@ class StationTest(unittest.IsolatedAsyncioTestCase):
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+
+    async def test_relay_live_context(self):
+        await self.lifecycle_case(deferred=True, standby=True, quick=True, gateway=True)
+        self.assertEqual((await self.client.delete("/v1/standby", headers=AUTH)).status, 204)
+
+    async def test_warm_only_claim_cannot_boot_cold(self):
+        for required, expected in [(True, 409), (1, 400)]:
+            response = await self.client.post("/v1/sessions", headers=AUTH, json={
+                "display":"off", "licensed":True, "private":True, "defer_login":True,
+                "require_standby":required})
+            self.assertEqual(response.status, expected)
+        self.prepare.assert_not_awaited()
 
     async def test_quick_lifecycle(self):
         await self.lifecycle_case(deferred=True, standby=True, quick=True)
