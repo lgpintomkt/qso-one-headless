@@ -1,0 +1,430 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QSO One · Discovery</title>
+<style>
+*{box-sizing:border-box}body{margin:0 auto;padding:20px;max-width:1140px;background:#0e131c;color:#edf4ff;font:15px/1.5 system-ui}
+header,div{display:flex;align-items:center;gap:8px;flex-wrap:wrap}header{justify-content:space-between;margin-bottom:16px}
+strong{color:#71dfc7}main{display:grid;grid-template-columns: minmax(280px,43%) 1fr;gap:24px}
+section{min-width:0}figure{margin:0;background:#06080c;border-radius:12px;display:grid;place-items:center}
+img{touch-action:none;cursor:crosshair;max-height:82vh;max-width:100%;user-select:none}
+button,input{font:inherit;border:1px solid #405069;border-radius:7px;padding:8px 12px;background:#212d40;color:inherit}
+input{min-width:0;flex:1;background:#111b2b}button{cursor:pointer}button:disabled{opacity:.45}button:hover{border-color:#71dfc7}
+#inspect{background:#71dfc7;color:#09171b;font-weight:600}#end{color:#ffbfa9}p{color:#bbc9dd}
+pre{height:39vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;background:#161f2e;border-radius:10px;padding:14px}
+#status{color:#ffdb91;min-height:1.5em}h2{font-size:18px;margin:18px 0 8px}
+@media(max-width:740px){main{grid-template-columns:1fr}img{max-height:65vh}}
+</style>
+<header><b>QSO One &nbsp; / &nbsp; <strong>Discovery</strong></b><button id="end">End session</button></header>
+<main><figure><img id="live" draggable="false" alt="Waiting for Android"></figure>
+<section>
+<fieldset id="micSetup" hidden><legend>Android microphone setup</legend>
+<p>On the microphone test screen, read aloud for 40 seconds. This records in memory and sends the clip to the local station for up to two passes.</p>
+<button id="record">Record 40 s and run test</button>
+<p id="micStatus" role="status"></p><output id="signal"></output></fieldset>
+<fieldset id="transmit" hidden><legend>Live BrandMeister PTT</legend>
+<div><input id="tg" aria-label="Active talkgroup" placeholder="Active talkgroup" inputmode="numeric" maxlength="8">
+<button id="prepare">Prepare mic</button>
+<button id="hold" disabled style="touch-action:none;user-select:none;background:#802d22">Hold to transmit</button></div>
+<p id="txstate" role="status">Holding transmits live. Release to stop. Limit 30 seconds.</p></fieldset>
+<p id="monitor" hidden><button id="listen">Listen</button> <span id="rx" role="status">Receive audio off</span></p>
+<div><button id="back">Back</button><input id="entry" type="password" maxlength="128" autocomplete="off" placeholder="Text for focused field"><button id="send">Send text</button></div>
+<div style="margin-top:10px"><button id="up">↑ Scroll up</button><button id="down">↓ Scroll down</button></div>
+<p>Use the wheel over Android, the scroll buttons, or drag upward to see lower rows. Actions are real. Avoid PTT and connection buttons. Text supports printable ASCII.</p>
+<div><button id="resume">Resume setup</button><button id="inspect">Inspect screen</button><button id="png" disabled>Save private PNG</button></div>
+<p id="status" role="status">Connecting…</p>
+<div id="steps"></div><h2>Last inspection</h2>
+<div><button id="json" disabled>Save JSON</button><button id="xml" disabled>Save XML</button></div>
+<pre id="report">Inspect the current screen to see its controls. Inspect again after each change.</pre>
+<p>Review redacted exports before sharing. Screenshots are unredacted. Session expires after 20 minutes without input or inspection.</p>
+</section></main>
+<script src="/codec.js"></script>
+<script>
+const $=id=>document.getElementById(id), img=$('live'), say=t=>$('status').textContent=t;
+if(location.hash.length>1) sessionStorage.keyValue=location.hash.slice(1);
+history.replaceState(null,'','/');
+let frame='',blob,fixture,down,busy=false,ended=false;
+async function api(path,data,version=frame){
+ const r=await fetch('/'+path,{method:data?'POST':'GET',headers:{'X-Discovery':sessionStorage.keyValue||'', 'X-Frame':version},body:data?JSON.stringify(data):undefined});
+ if(!r.ok)throw Error(r.status===401?'Open the private terminal link.':(await r.text()).slice(0,140));
+ return r;
+}
+let listener;
+function stopAudio(message='Receive audio off'){
+ const current=listener;
+ listener=null;
+ if(current){
+  current.abort.abort();
+  current.pipe?.close();
+  current.ctx?.close().catch(()=>{});
+ }
+ $('listen').textContent='Listen';
+ $('rx').textContent=message;
+}
+$('listen').onclick=async()=>{
+ if(listener)return stopAudio();
+ const current=listener={abort:new AbortController()};
+ $('listen').textContent='Mute';
+ $('rx').textContent='Waiting for audio packets…';
+ try{
+  const ctx=current.ctx=new AudioContext();
+  await ctx.resume();
+  if(listener!==current)return;
+  const pipe=current.pipe=window.voicePipe(ctx,ctx.destination,null);
+  const response=await fetch('/rx',{headers:{'X-Discovery':sessionStorage.keyValue||''},signal:current.abort.signal});
+  if(!response.ok)throw Error();
+  const reader=response.body.getReader();
+  // HTTP chunks can split packets or combine several of them.
+  const packet=new Uint8Array(320);
+  let offset=0,count=0,peak=0;
+  while(listener===current){
+   const {value,done}=await reader.read();
+   if(listener!==current)return;
+   if(done)throw Error();
+   for(let i=0;i<value.length;){
+    const n=Math.min(value.length-i,320-offset);
+    packet.set(value.subarray(i,i+n),offset);
+    offset+=n;i+=n;
+    if(offset===320){
+     pipe.play(packet.buffer);
+     for(const sample of new Int8Array(packet.buffer))peak=Math.max(peak,Math.abs(sample));
+     offset=0;
+     if(++count===1||count%10===0){
+      $('rx').textContent='RX · '+count+' packets · '+(peak?'peak '+peak+'/127':'silence');
+      peak=0;
+     }
+    }
+   }
+  }
+ }catch(e){if(listener===current)stopAudio('Audio stopped. Check the session and try Listen again.')}
+};
+let testCapture;
+function stopTest(t,message){
+ if(!t||testCapture!==t)return;
+ testCapture=null;
+ clearTimeout(t.timer);
+ t.pipe?.close();
+ t.stream?.getTracks().forEach(track=>track.stop());
+ t.ctx?.close().catch(()=>{});
+ t.clip.fill(0);
+ busy=false;
+ $('record').disabled=false;
+ $('record').textContent='Record 40 s and run test';
+ $('micStatus').textContent=message;
+}
+function showProgress(p){
+ if(!p?.phase)return;
+ const energy=p.sourceEnergy===undefined?'unavailable':p.sourceEnergy>0?'detected':'none yet';
+ $('signal').textContent=[
+  'Stage '+p.phase,'Sent '+(p.frames||0),'Above threshold '+(p.signalFrames||0),
+  'Bridge '+(p.mic??'…'),'Scheduled '+(p.scheduled??'…'),'Peak '+(p.peak??0)+'/127',
+  'WebRTC source energy '+energy,'Outbound RTP '+(p.tx??'…')
+ ].join(' · ');
+}
+async function progress(t){
+ if(testCapture!==t)return;
+ try{
+  const p=await (await api('mic-progress')).json();
+  if(testCapture!==t)return;
+  showProgress(p);
+  if(p.phase==='playing')$('micStatus').textContent='Sending audio. Waiting for QSO One to finish the test…';
+  if(p.phase==='checking')$('micStatus').textContent='Upload received. Checking the Android screen…';
+  if(p.phase==='warming')$('micStatus').textContent='Starting audio before the microphone test…';
+ }catch{}
+ if(testCapture===t)t.timer=setTimeout(()=>progress(t),1000);
+}
+async function submitTest(t){
+ t.uploading=true;
+ clearTimeout(t.timer);
+ t.pipe.close();t.pipe=null;
+ t.stream.getTracks().forEach(track=>{track.onended=null;track.stop()});
+ $('record').disabled=true;
+ $('micStatus').textContent='Uploading recording to Headless…';
+ t.timer=setTimeout(()=>progress(t),1000);
+ try{
+  const req=fetch('/mic-test',{method:'POST',headers:{'X-Discovery':sessionStorage.keyValue||'',
+   'Content-Type':'application/octet-stream'},body:t.clip});
+  t.clip.fill(0);
+  const r=await req;
+  if(!r.ok)throw Error('Test unconfirmed. Inspect Android.');
+  const result=await r.json();
+  showProgress(result.progress);
+  stopTest(t,result.setup?'Setup reached '+result.setup.screen+'.':
+    'Test incomplete ('+result.result+'). Inspect Android. No skip requested.');
+ }catch(e){stopTest(t,e.message)}
+}
+$('record').onclick=async()=>{
+ if(testCapture){
+  if(!testCapture.uploading)stopTest(testCapture,'Cancelled. Recording discarded.');
+  return;
+ }
+ if(tx||busy||ended)return;
+ busy=true;
+ const t=testCapture={clip:new Uint8Array(320000),offset:0,peak:0};
+ $('record').textContent='Cancel recording';
+ $('signal').textContent='';
+ $('micStatus').textContent='Checking Android microphone setup…';
+ try{
+  t.ctx=new AudioContext();
+  await t.ctx.resume();
+  await t.ctx.audioWorklet.addModule('/codec.js');
+  const report=await (await api('screen')).json();
+  if(t!==testCapture)return;
+  if(report.screen!=='microphone_setup'||report.application!=='qso_one')
+   return stopTest(t,'Reach QSO One microphone setup first.');
+  if(listener)stopAudio();
+  const stream=await navigator.mediaDevices.getUserMedia({audio:true});
+  if(t!==testCapture){stream.getTracks().forEach(track=>track.stop());return}
+  t.stream=stream;
+  stream.getAudioTracks()[0].onended=()=>stopTest(t,'Microphone stopped.');
+  t.timer=setTimeout(()=>stopTest(t,'Recording timed out.'),55000);
+  t.pipe=window.voicePipe(t.ctx,t.ctx.destination,{
+   readyState:1,bufferedAmount:0,send(data){
+    if(testCapture!==t||t.uploading||data.byteLength!==320)return;
+    for(const x of new Int8Array(data))t.peak=Math.max(t.peak,Math.abs(x));
+    if(!t.offset&&t.peak<23){
+     $('micStatus').textContent='Speak now. Waiting for microphone input…';return;
+    }
+    t.clip.set(new Uint8Array(data),t.offset);
+    t.offset+=320;
+    if(t.offset%8000===0){
+     $('micStatus').textContent='Recording '+(t.offset/8000)+' / 40 s. Keep speaking.';
+     $('signal').textContent='Last second peak '+t.peak+'/127'+(t.peak<23?' · quiet':'');
+     t.peak=0;
+    }
+    if(t.offset===t.clip.length)void submitTest(t);
+   }
+  });
+  t.pipe.capture(stream);
+  $('micStatus').textContent='Speak continuously for 40 seconds.';
+ }catch{stopTest(t,'Could not start recording. Check microphone permission and Android.')}
+};
+function cancelRecording(){
+ if(testCapture&&!testCapture.uploading)stopTest(testCapture,'Recording cancelled.');
+}
+let tx;
+function finish(t,message){
+ if(!t||t!==tx)return;
+ tx=null;
+ t.pipe?.close();
+ t.stream?.getTracks().forEach(track=>track.stop());
+ t.ctx?.close().catch(()=>{});
+ if(t.ws?.readyState===1&&t.pressed&&!t.done){
+  const ws=t.ws;
+  ws.onmessage=e=>{
+   const result=JSON.parse(e.data).result;
+   if(result&&!tx)$('txstate').textContent=result==='released'?'Android acknowledged release.':'PTT '+result+'. Check Android.';
+  };
+  ws.send('up');
+  setTimeout(()=>{if(ws.readyState<2)ws.close()},4500);
+ }else if(t.ws&&t.ws.readyState<2)t.ws.close();
+ $('hold').disabled=true;
+ $('prepare').textContent='Prepare mic';
+ $('tg').disabled=false;
+ $('txstate').textContent=message;
+}
+function release(){
+ finish(tx,tx?.pressed?'Release requested. Check Android.':'Cancelled');
+}
+$('prepare').onclick=async()=>{
+ if(tx)return release();
+ if(testCapture)return;
+ const group=Number($('tg').value);
+ if(!/^[1-9][0-9]{0,7}$/.test($('tg').value)||group>16777215){
+  $('txstate').textContent='Enter the active talkgroup number.';return;
+ }
+ const t=tx={group};
+ $('tg').disabled=true;
+ $('prepare').textContent='Cancel';
+ $('txstate').textContent='Preparing audio…';
+ try{
+  t.ctx=new AudioContext();
+  await t.ctx.resume();
+  await t.ctx.audioWorklet.addModule('/codec.js');
+  if(t!==tx)return;
+  $('txstate').textContent='Checking active group before microphone access…';
+  const state=await (await api('state')).json();
+  if(t!==tx)return;
+  if(state.screen!=='dmr_connected'||state.talkgroup!==group||state.call_type!=='group'||
+     state.provider_status!=='on'||state.server!=='brandmeister'){
+   finish(t,'Finish setup and connect to BrandMeister group '+group+' first.');return;
+  }
+  $('txstate').textContent='Requesting browser microphone access…';
+  const stream=await navigator.mediaDevices.getUserMedia({audio:true});
+  if(t!==tx){stream.getTracks().forEach(track=>track.stop());return}
+  t.stream=stream;
+  const track=stream.getAudioTracks()[0];
+  track.onended=track.onmute=()=>finish(t,'Microphone unavailable. Check Android.');
+  if(track.muted||track.readyState!=='live')throw Error();
+  $('txstate').textContent='Checking TG '+group+'…';
+  const ws=t.ws=new WebSocket('ws://'+location.host+'/ptt');
+  ws.onopen=()=>{if(tx===t)ws.send(JSON.stringify({key:sessionStorage.keyValue,talkgroup:group}))};
+  ws.onclose=()=>finish(t,'PTT closed. Check Android.');
+  ws.onmessage=e=>{
+   if(t!==tx)return;
+   try{
+    const msg=JSON.parse(e.data);
+    if(msg.ready&&msg.talkgroup===group){
+     t.ready=msg.ready;
+     $('hold').disabled=false;
+     $('txstate').textContent='TG '+group+' ready for 5 seconds. Hold to transmit live.';
+    }else if(msg.capture&&t.pressed){
+     t.pipe=window.voicePipe(t.ctx,t.ctx.destination,ws);
+     t.pipe.capture(stream);
+    }else if(msg.pressed&&t.pressed){
+     $('txstate').textContent='PTT pressed on TG '+group+'. Release to stop.';
+    }else {t.done=true;finish(t,'PTT '+(msg.result||'stopped')+(msg.reason?' ('+msg.reason+')':'')+'. Check Android.')}
+   }catch{finish(t,'PTT interrupted. Check Android.')}
+  };
+ }catch{finish(t,'Microphone or PTT unavailable.')}
+};
+$('hold').onpointerdown=e=>{
+ const t=tx;
+ if(!e.isPrimary||e.button!==0||!t?.ready||t.pressed||t.ws.readyState!==1)return;
+ e.preventDefault();
+ try{
+  $('hold').setPointerCapture(e.pointerId);
+  t.pointer=e.pointerId;
+  if(listener)stopAudio('Playback muted for PTT');
+  t.pressed=true;
+  t.ws.send(JSON.stringify({down:t.ready}));
+  $('txstate').textContent='Requesting PTT…';
+ }catch{release()}
+};
+$('hold').onpointerup=$('hold').onpointercancel=$('hold').onlostpointercapture=e=>{
+ if(tx?.pointer===e.pointerId)release();
+};
+window.onblur=()=>{if(tx?.ws)release()};
+document.onvisibilitychange=()=>{if(document.hidden){release();cancelRecording()}};
+window.onpagehide=()=>{cancelRecording();release();stopAudio()};
+async function poll(){
+ if(ended)return;
+ try{
+  const r=await api('frame?since='+frame);
+  $('micSetup').hidden=r.headers.get('X-Mic-Test')!=='1';
+  $('transmit').hidden=r.headers.get('X-PTT')!=='1';
+  $('monitor').hidden=r.headers.get('X-Audio')!=='relay';
+  if(r.status===200&&!down&&!ended){
+   const next=await r.blob();
+   if(!down&&!ended){
+    URL.revokeObjectURL(img.src);blob=next;img.src=URL.createObjectURL(blob);
+    if(!frame)say('Live display connected');
+    frame=r.headers.get('X-Frame');$('png').disabled=false;
+   }
+  }
+ }catch(e){if(!ended)say(e.message)}
+ if(!ended)setTimeout(poll,450);
+}
+async function act(data,version=frame){
+ if(busy||ended||!version)return;
+ busy=true;
+ try{await api('input',data,version);say('Input sent. Check the live screen.')}
+ catch(e){say(e.message)}finally{busy=false}
+}
+function point(e){
+ const r=img.getBoundingClientRect(), scale=n=>Math.max(0,Math.min(65535,Math.floor(n*65536)));
+ return {u:scale((e.clientX-r.left)/r.width),v:scale((e.clientY-r.top)/r.height)};
+}
+function scrollGuest(direction){
+ if(down||busy||ended||!frame)return;
+ const top=21000,bottom=52500;
+ act({type:'pointer',action:'swipe',u:32768,endU:32768,
+      v:direction>0?bottom:top,endV:direction>0?top:bottom});
+}
+$('up').onclick=()=>scrollGuest(-1);
+$('down').onclick=()=>scrollGuest(1);
+let wheelTotal=0,lastWheel=-Infinity;
+img.addEventListener('wheel',e=>{
+ if(e.ctrlKey||!e.deltaY||Math.abs(e.deltaX)>Math.abs(e.deltaY))return;
+ e.preventDefault();
+ const now=performance.now();
+ if(now-lastWheel>180)wheelTotal=0;
+ lastWheel=now;
+ if(wheelTotal===null)return;
+ wheelTotal+=e.deltaY*(e.deltaMode===0?1:40);
+ if(Math.abs(wheelTotal)>=12){
+  scrollGuest(Math.sign(wheelTotal));
+  wheelTotal=null; // Ignore momentum until the wheel pauses.
+ }
+},{passive:false});
+img.onpointerdown=e=>{
+ if(!e.isPrimary||e.button!==0||busy||ended||!frame)return;
+ img.setPointerCapture(e.pointerId);
+ down={...point(e),frame,id:e.pointerId,x:e.clientX,y:e.clientY,moved:false};
+};
+img.onpointermove=e=>{
+ if(down?.id===e.pointerId&&Math.hypot(e.clientX-down.x,e.clientY-down.y)>4)down.moved=true;
+};
+img.onpointercancel=img.onlostpointercapture=e=>{
+ if(down?.id===e.pointerId)down=null;
+};
+img.onpointerup=e=>{
+ if(!down||down.id!==e.pointerId)return;
+ const {u,v,frame:version,moved,x,y}=down,{u:endU,v:endV}=point(e);down=null;
+ const distance=Math.hypot(e.clientX-x,e.clientY-y);
+ if(distance<=4&&!moved)return act({type:'pointer',action:'tap',u,v},version);
+ if(distance<12||Math.hypot(u-endU,v-endV)<1200)return say('Short drag ignored. Use the scroll buttons.');
+ act({type:'pointer',action:'swipe',u,v,endU,endV},version);
+};
+$('back').onclick=()=>act({type:'dpad',key:'BACK'});
+$('send').onclick=()=>{
+ const text=$('entry').value;
+ if(!/^[ -~]{1,128}$/.test(text))return say('Enter 1–128 printable ASCII characters.');
+ $('entry').value='';act({type:'keyboard',text});
+};
+$('resume').onclick=async()=>{
+ if(busy||ended||tx)return;
+ busy=true;say('Checking setup screens…');
+ try{
+  const result=await (await api('setup',{})).json();
+  say('Setup paused at '+(result.permission||result.screen)+'. Review Android before continuing.');
+ }catch(e){say(e.message)}finally{busy=false}
+};
+$('inspect').onclick=async()=>{
+ if(busy||ended)return;
+ $('steps').replaceChildren();
+ busy=true;say('Reading Android controls…');fixture=null;
+ $('report').textContent='';$('json').disabled=$('xml').disabled=true;
+ try{
+  fixture=await (await api('screen')).json();
+  const {xml,controls,...info}=fixture;
+  if(fixture.hangup_available && fixture.talkgroup){
+   const talkgroup=fixture.talkgroup, button=document.createElement('button');
+   button.textContent='Hang up TG '+talkgroup;
+   button.style.color='#ffbfa9';
+   button.onclick=async()=>{
+    if(busy||ended)return;
+    $('steps').replaceChildren();busy=true;say('Verifying TG '+talkgroup+' before hangup…');
+    try{say(await (await api('hangup',{talkgroup})).text())}
+    catch(e){say(e.message)}finally{busy=false}
+   };
+   $('steps').append(button);
+  }
+  for(const action of fixture.actions){
+   const button=document.createElement('button');
+   button.textContent=action.replaceAll('_',' ').replace(':', ' ');
+   button.onclick=async()=>{
+    if(busy||ended)return;
+    $('steps').replaceChildren();busy=true;say('Checking current controls…');
+    try{say(await (await api(/^(network:|provider:|open_master_picker$)/.test(action)?'navigation':'onboarding',{action})).text())}
+    catch(e){say(e.message)}finally{busy=false}
+   };
+   $('steps').append(button);
+  }
+  $('report').textContent=JSON.stringify(info,null,2)+'\n'+controls.map(n=>JSON.stringify(n)).join('\n');
+  $('json').disabled=$('xml').disabled=false;say('Captured '+controls.length+' controls.');
+ }catch(e){say(e.message)}finally{busy=false}
+};
+function save(file,ext){
+ const a=document.createElement('a');a.href=URL.createObjectURL(file);a.download='qso-'+Date.now()+'.'+ext;
+ a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000);
+}
+$('json').onclick=()=>save(new Blob([JSON.stringify(fixture,null,2)]),'json');
+$('xml').onclick=()=>save(new Blob([fixture.xml]),'xml');
+$('png').onclick=()=>save(blob,'png');
+$('end').onclick=async()=>{
+ cancelRecording();release();
+ try{await api('end',{});ended=true;stopAudio();sessionStorage.removeItem('keyValue');URL.revokeObjectURL(img.src);document.body.textContent='Session ended. Check cleanup in the terminal.'}
+ catch(e){say(e.message)}
+};
+poll();
+</script></html>

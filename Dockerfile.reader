@@ -1,0 +1,7 @@
+FROM eclipse-temurin:17-jdk AS compile
+WORKDIR /build
+ADD https://dl.google.com/dl/android/maven2/com/android/tools/r8/8.5.35/r8-8.5.35.jar /build/r8.jar
+COPY reader/SetupReader.java .
+RUN javac --release 8 SetupReader.java && java -cp r8.jar com.android.tools.r8.D8 --min-api 26 SetupReader.class
+FROM scratch
+COPY --from=compile /build/classes.dex /classes.dex
