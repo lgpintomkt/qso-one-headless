@@ -26,6 +26,12 @@ LABELS.update({"allow", "permitir", "don't allow", "don’t allow", "não permit
 NETWORKS = {"asl": "allstarlink", "echo": "echolink", **{s: s for s in (
     "allstarlink", "echolink", "iax direct", "m17", "dmr", "ysf", "d-star",
     "p25", "nxdn", "beacon", "irlp")}}
+ALIASES = {**NETWORKS, "allstar": "allstarlink", "echo link": "echolink",
+           "allstar link": "allstarlink", "d star": "d-star", "dstar": "d-star"}
+NETWORK_WORD = re.compile(r"(?<!\w)(" + "|".join(
+    re.escape(n) for n in sorted(ALIASES, key=len, reverse=True)) + r")(?!\w)")
+
+
 PROVIDERS = {"brandmeister", "tgif", "hamthings", "system x", "amcomm", "vkdmr",
              "dmr+", "adn systems", "bc-trbo nextgen", "dvsph network", "freedmr"}
 CALL_TYPES = {"auto", "group", "private call", "grupo", "chamada privada"}
@@ -82,6 +88,22 @@ def snapshot(xml, prompt=False):
         and n.get("class", "").split(".")[-1] in ("View", "TextView")
         and normalize(n.get("content-desc") or n.get("text", "")) == PICKER for n in tree.iter("node"))
 
+    def picker_name(node):
+        # Flutter may merge a network heading with its provider, status or
+        # badge. Only evaluate direct buttons in the Networks sheet.
+        names = set()
+        for part in node.iter("node"):
+            if (part.get("package") != android.PKG or part.get("visible-to-user") == "false"
+                    or part.get("password") == "true" or part.get("editable") == "true"
+                    or part.get("class", "").endswith("EditText")):
+                continue
+            for key in ("text", "content-desc"):
+                value = normalize(part.get(key, ""))
+                if re.search(r"\b(?:disconnect|connect to|remove|delete|log out|switch network)\b", value):
+                    return None
+                names.update(ALIASES[word] for word in NETWORK_WORD.findall(value))
+        return next(iter(names)) if len(names) == 1 else None
+
     def visit(source, parent):
         for node in source.findall("node"):
             if node.get("package") not in packages or node.get("visible-to-user") == "false":
@@ -116,6 +138,20 @@ def snapshot(xml, prompt=False):
                         networks.add(name)
                         if "true" in (attrs.get("selected"), attrs.get("checked")):
                             selected.add(name)
+            if (not prompt and not private and kind == "Button" and parent.get("class") == "View"
+                    and label(parent) in ("networks", "redes") and parent.get("id") is not None
+                    and label(attrs) not in ("close", "fechar")):
+                header = controls[int(parent.get("id"))]
+                container = header["parent"]
+                if container is not None and controls[int(container)]["class"] == "ScrollView":
+                    name = picker_name(node)
+                    if name:
+                        attrs["content-desc"] = name
+                        networks.add(name)
+                        if marked_row(attrs):
+                            selected.add(name)
+                    elif label(attrs) in NETWORKS:
+                        attrs["content-desc"] = "[redacted]"
             sources.append(node)
             controls.append(dict(attrs, parent=parent.get("id")))
             visit(node, ET.SubElement(parent, "node", attrs))

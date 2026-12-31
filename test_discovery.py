@@ -391,6 +391,18 @@ class Inspection(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["network"], "dmr")
         self.assertEqual(result["actions"], ["network:d-star", "network:echolink", "network:p25"])
 
+    def test_decorated_network_names(self):
+        menu = self.menu("Networks", ["EchoLink, selected", "DMR • BrandMeister", "M17", "YSF"])
+        report = discovery.snapshot(menu.replace('selected="false"', 'selected="true"', 1))
+        self.assertEqual(report["network"], "echolink")
+        self.assertIn("network:dmr", report["actions"])
+        self.assertNotIn("network:echolink", report["actions"])
+        self.assertNotIn("brandmeister", report["xml"].lower())
+        for bad in ("DMRplus", "DMR / M17", "M17", "123", "Private", "Disconnect DMR"):
+            report = discovery.snapshot(menu.replace("DMR • BrandMeister", bad))
+            self.assertNotIn("network:dmr", report["actions"])
+        self.assertNotIn("network:dmr", discovery.snapshot(menu.replace("Networks", "Network"))["actions"])
+
     async def test_provider_no_replay(self):
         xml = self.menu("Network", ["BrandMeister", "TGIF", "TGIF"])
         attempted = set()

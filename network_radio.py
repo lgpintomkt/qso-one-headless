@@ -6,6 +6,7 @@ from statistics import median
 
 import android
 import discovery
+from discovery import ALIASES, NETWORK_WORD
 import fast_reader
 import radio
 from routes import KINDS, Route
@@ -39,12 +40,6 @@ class View:
 
 # The network title and action can be merged, abbreviated or separate.
 # Never infer the current network from the requested destination.
-ALIASES = {**discovery.NETWORKS, "allstar": "allstarlink", "echo link": "echolink",
-           "allstar link": "allstarlink", "d star": "d-star", "dstar": "d-star"}
-NETWORK_WORD = re.compile(r"(?<!\w)(" + "|".join(
-    re.escape(n) for n in sorted(ALIASES, key=len, reverse=True)) + r")(?!\w)")
-
-
 def directory_switch(nodes, parents, info):
     switches = [n for n in nodes if "switch network" in label(n)
                 and not n.get("class", "").endswith("EditText")]
@@ -194,6 +189,13 @@ async def select(network, trace=None):
         if report["screen"] == "network_picker":
             controls = report["controls"]
             rows = discovery.menu_rows(controls, "network_picker")
+            if rows:
+                # Only allowlisted network names and flags, never raw subtitles.
+                info["rows"] = [
+                    [discovery.label(n) if n in rows else "other",
+                     n.get("selected") == "true" or n.get("checked") == "true",
+                     n.get("enabled") == n.get("clickable") == "true"]
+                    for n in controls if n["class"] == "Button" and n["parent"] == rows[0]["parent"]]
             if len(rows) < 2:
                 return View("directory_unavailable")
             _, actions = discovery.classify(controls)

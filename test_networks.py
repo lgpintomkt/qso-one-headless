@@ -112,6 +112,15 @@ class Networks(unittest.IsolatedAsyncioTestCase):
                          ["select", "connect", "state", "hangup"]*3)
         self.assertEqual([x.args[0].group for x in handler.await_args_list], [9, "123", 9])
 
+    async def test_return_to_decorated_dmr(self):
+        menu = test_discovery.Inspection().menu("Networks", [
+            "EchoLink, selected", "DMR&#10;BrandMeister, connected", "M17", "YSF"])
+        self.dump.side_effect = [directory("echolink")]*2 + [menu]*2 + [self.xml]*2
+        trace = []
+        self.assertEqual((await api.select("dmr", trace))["network"], "dmr")
+        self.assertEqual(self.shell.await_count, 2)
+        self.assertNotIn("brandmeister", str(trace).lower())
+
     async def test_echo_return_accessibility(self):
         menu = test_discovery.Inspection().menu("Networks", ["DMR", "EchoLink"])
         echo = directory("echolink")
