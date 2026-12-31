@@ -128,6 +128,13 @@ class Lease:
     async def check_form(self):
         async with asyncio.timeout(25):
             form = await android.login_screen()
+            for attempt in range(3):
+                if form:
+                    break
+                await android.verify_focus()
+                self.timings["form_rechecks"] = attempt + 1
+                await asyncio.sleep(.4)
+                form = await android.login_screen()
             if not form:
                 raise android.Problem("Login form unavailable")
             if self.prewarmed and any(field.get("text", "").strip() not in ("", label)
@@ -228,6 +235,20 @@ class Lease:
             await transport.race(self.guest(), self.watchdog())
         except Exception as exc:
             self.failure = dict(stage=self.stage, error=type(exc).__name__)
+            if isinstance(exc, android.Problem):
+                # Never expose raw exceptions, field contents or Android XML.
+                reason = {
+                    "Login form unavailable": "form_unavailable",
+                    "Expected empty standby form": "form_not_empty",
+                    "Unexpected login screen": "form_changed",
+                    "Field not empty": "field_not_empty",
+                    "Wrong field": "focus_not_confirmed",
+                    "Input unavailable": "keyboard_unavailable",
+                    "Email mismatch": "email_not_confirmed",
+                    "Sign-in not confirmed": "form_did_not_close",
+                }.get(str(exc))
+                if reason:
+                    self.failure["reason"] = reason
             if self.prewarmed and not self.claimed.is_set():
                 if isinstance(exc, (android.StandbyPending, android.FocusLost)):
                     self.failure["reason"] = str(exc)

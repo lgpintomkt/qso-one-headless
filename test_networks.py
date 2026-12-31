@@ -58,6 +58,37 @@ class Networks(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await api.operate(route, "hangup"))["connection"], "disconnected")
         self.assertEqual(self.shell.await_count, 3)
 
+    async def test_login_diagnostics(self):
+        import network_client as sdk
+        caps = dict(network_api=True, radio_routes=[dict(network="dmr")],
+                    busy=False, standby=dict(state="ready"), bridge_online=True)
+        station = MagicMock()
+        session = AsyncMock()
+        station.return_value.__aenter__.return_value = session
+        session.ready.side_effect = RuntimeError("sensitive")
+        session.status.return_value = dict(id="sensitive", state="failed",
+            failure=dict(stage="Signing in", error="Problem", reason="focus_not_confirmed"),
+            timings=dict(form_s=3, other="sensitive"))
+        result = {}
+        with patch.object(sdk, "station", station), patch.object(sdk, "overview", return_value=caps):
+            with self.assertRaises(RuntimeError):
+                await sdk.serve_network("local", "token", network="dmr", destination=None,
+                                        handler=None, credentials=AsyncMock(), licensed=True,
+                                        private=True, diagnostics=result)
+        self.assertEqual(result["login_phase"], "sign_in")
+        self.assertEqual(result["station_reason"], "focus_not_confirmed")
+        self.assertNotIn("sensitive", str(result))
+        session.login.assert_awaited_once()
+
+    async def test_form_transition_read_only(self):
+        import service
+        lease = MagicMock(prewarmed=True, timings={})
+        with patch("android.login_screen", side_effect=[None, [{}, {}, {}]]), patch(
+                "android.verify_focus"), patch("android.shell") as shell:
+            await service.Lease.check_form(lease)
+            self.assertEqual(lease.timings["form_rechecks"], 1)
+            shell.assert_not_called()
+
     async def test_via_dmr_diagnostics(self):
         import network_client as sdk
         caps = dict(network_api=True, radio_routes=[dict(network="echolink")],

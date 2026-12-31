@@ -70,13 +70,42 @@ async def serve_network(base, token, *, network, destination, credentials, licen
     async with station(base, token, display="off", audio="relay", ptt=bool(route),
                        defer_login=True, require_standby=True, licensed=True, private=private) as session:
         emit("login")
-        await session.wait_login()
-        await session.login(await credentials())
-        status = await session.ready()
-        async with asyncio.timeout(60):
-            while not status["audio_ready"]:
-                await asyncio.sleep(.5)
-                status = await session.status()
+        phase = "wait_form"
+        try:
+            await session.wait_login()
+            phase = "credentials"
+            login = await credentials()
+            phase = "submit"
+            await session.login(login)
+            del login
+            phase = "sign_in"
+            status = await session.ready()
+            phase = "audio_ready"
+            async with asyncio.timeout(60):
+                while not status["audio_ready"]:
+                    if status["state"] != "ready":
+                        raise RadioFailure("AUDIO_UNAVAILABLE", "Station closed")
+                    await asyncio.sleep(.5)
+                    status = await session.status()
+        except Exception:
+            if diagnostics is not None:
+                diagnostics["login_phase"] = phase
+                try:
+                    async with asyncio.timeout(3):
+                        last = await session.status()
+                    failure = last.get("failure") or {}
+                    diagnostics["station_state"] = last.get("state")
+                    diagnostics["station_stage"] = failure.get("stage", last.get("stage"))
+                    diagnostics["station_error"] = failure.get("error")
+                    diagnostics["station_reason"] = failure.get("reason")
+                    timings = last.get("timings", {})
+                    diagnostics["login_timings"] = {
+                        k: timings[k] for k in ("handoff_s", "form_s", "form_rechecks",
+                            "submit_s", "ready_s", "fast_reads", "legacy_reads", "reader_error")
+                        if k in timings}
+                except Exception:
+                    diagnostics["status_unavailable"] = True
+            raise
         sid = session.url.rsplit("/", 1)[-1] if next_route else None
         try:
             emit("onboarding")
