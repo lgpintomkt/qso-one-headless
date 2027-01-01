@@ -284,6 +284,24 @@ class Networks(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.shell.await_count, 2)
         self.assertTrue(self.shell.await_args_list[0].args[0].startswith("input swipe "))
 
+    async def test_optional_registration(self):
+        prompt = ("<hierarchy>" + node("EchoLink")
+                  + node("Choose a different network", "[30,500][690,600]")
+                  + node("I'll register later", "[30,620][690,720]") + "</hierarchy>")
+        self.dump.side_effect = [prompt]*2 + [directory("echolink")]*2
+        self.assertEqual((await api.select("echolink"))["network"], "echolink")
+        self.assertEqual(self.shell.await_count, 1)
+        self.dump.side_effect = [prompt]*4
+        with self.assertRaisesRegex(radio.Rejected, "network_setup_required"):
+            await api.select("echolink")
+        self.assertEqual(self.shell.await_count, 2)
+        for blocked in (prompt.replace("EchoLink", "M17"),
+                        prompt.replace('<node ', '<node password="true" ')):
+            self.dump.side_effect = [blocked]*2
+            with self.assertRaisesRegex(radio.Rejected, "network_setup_required"):
+                await api.select("echolink")
+        self.assertEqual(self.shell.await_count, 2)
+
     async def test_unconfigured(self):
         self.dump.side_effect = ["<hierarchy>"+node("Choose a different network")+"</hierarchy>"]*2
         with self.assertRaisesRegex(radio.Rejected, "network_setup_required"):

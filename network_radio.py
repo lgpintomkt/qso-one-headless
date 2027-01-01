@@ -186,6 +186,20 @@ async def select(network, trace=None):
                     fields=sum(n["class"] == "EditText" for n in controls),
                     buttons=sum(n["class"] == "Button" for n in controls),
                     switches=sum("switch network" in label(n) for n in tree.iter("node")))
+        if report["screen"] == "network_registration":
+            # QSO One can offer registration even with saved credentials.
+            # Only dismiss a positively identified, optional prompt before dialing.
+            _, actions = discovery.classify(controls)
+            later = actions.get("defer_registration")
+            nodes = list(tree.iter("node"))
+            titles = {ALIASES[label(n)] for n in nodes if label(n) in ALIASES}
+            if (later is not None and titles == {network}
+                    and all(n.get("package") == android.PKG for n in nodes)
+                    and not any(n.get("password") == "true" or
+                                n.get("class", "").endswith(("EditText", "Dialog")) or
+                                label(n) in {"disconnect", "ptt", "push to talk"}
+                                for n in nodes)):
+                return View("defer_registration", network, android.target(later))
         if report["screen"] == "network_picker":
             controls = report["controls"]
             rows = discovery.menu_rows(controls, "network_picker")
@@ -245,6 +259,16 @@ async def select(network, trace=None):
                 return {"network": network, "connection": "disconnected"}
             if view.state in ("network_setup_required", "call_unverified", "foreign_window", "overlay"):
                 raise radio.Rejected(view.state)
+            if view.state == "defer_registration":
+                if view.state in attempted:
+                    raise radio.Rejected("network_setup_required")
+                attempted.add(view.state)
+                outcome = await tap(view.point)
+                if trace is not None:
+                    trace[-1]["tap"] = outcome
+                previous = None
+                await asyncio.sleep(.6)
+                continue
             if view.state == "scroll":
                 if "scroll" in attempted:
                     raise radio.Rejected("network_not_visible")
